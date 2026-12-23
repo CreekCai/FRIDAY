@@ -1,0 +1,8 @@
+{
+  "src": [
+    "pages/Index",
+    "pages/VoiceBar",
+    "pages/VoiceAnchor",
+    "pages/VoicePopup"
+  ]
+}

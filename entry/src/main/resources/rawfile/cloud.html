@@ -1,0 +1,1058 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-freefall'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<style>
+*{box-sizing:border-box}body{font:15px/1.5 system-ui;color:#153b35;margin:0}
+#preview{position:relative;max-width:440px;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+#reply{margin-top:8px;padding:10px;background:#edf5f1;border-radius:10px;white-space:pre-wrap;overflow:auto;max-height:94px}
+</style>
+<div id="preview"><canvas id="source" width="1280" height="720"></canvas><canvas id="overlay" width="1280" height="720"></canvas></div>
+<div id="reply" aria-live="polite">等待连接。</div>
+<script nonce="freefall">
+'use strict';
+const canvas=document.querySelector('#source'),ctx=canvas.getContext('2d',{alpha:false});
+const ink=document.querySelector('#overlay').getContext('2d'),reply=document.querySelector('#reply');
+let live=null,phase='idle',offer='',sequence=0,seq=0;
+// Display-only, polled separately from the numeric metrics and action queue.
+// Keep the terminal reply if the last batch also closes the connection.
+const feedback={revision:0,label:'',reply:'',safety:''};
+// Only ready, visible text1 drawings can enter this short-lived channel.
+// The cloud model labels public spoken summaries separately from display-only
+// material. No keyboard command, screen data, safety message or tool object.
+let speechLines=[],speechSeq=0,speechTask=0;
+// Keep protocol metadata for routing, never render or synthesize it.
+// Only strip labels at a line boundary, not words such as “进度条” in prose.
+const replyPrefix=/^[ \t]*(?:\*\*)?(?:[【\[（(]\s*(进度|结果|仅显示|状态|最终结果|任务进度|执行结果|最终回复|回复|回答)\s*(?:\d+[.．]\d+)?\s*[】\]）)]|(进度|结果|仅显示|状态|最终结果|任务进度|执行结果|最终回复|回复|回答)(?=(?:\*\*)?[ \t]*[:：]|[ \t]+|$))(?:\*\*)?[ \t]*[:：]?[ \t]*(?:\*\*)?[ \t]*/;
+function cleanReply(line){
+  return line.split('\n').map(part=>{
+    let m;
+    while((m=replyPrefix.exec(part)))part=part.slice(m[0].length);
+    return part;
+  }).join('\n').trim();
+}
+function publicLine(cmd,line) {
+  const s=live;
+  if(!s?.spoken||!s.voice||s.voice.paused||s.checking||!s.desk?.ack||!canAct(s)||
+    !(cmd.type==='computer.text1'||cmd.type==='computer.ink'&&cmd.tool==='text1'))return line;
+  const tag=/^[【\[](进度|结果|仅显示)\s*([1-9][0-9]{0,5})[.．]([1-9][0-9]{0,5})[】\]]\s*[:：]?\s*/.exec(line);
+  // The peer returns the turn issued in DESKTOP TASK. Do not stamp an
+  // old reply with the current turn merely because it arrived late.
+  if(tag&&Number(tag[2])!==s.voice.turn)return '';
+  const body=tag?line.slice(tag[0].length).trim():line;
+  const prefix=replyPrefix.exec(body);
+  const kind=prefix?(prefix[1]||prefix[2]):'';
+  const marked=tag?.[1]==='仅显示'||kind==='仅显示';
+  const text=cleanReply(body);
+  if(!text || (!tag&&s.voice.turn!==1&&!marked))return text;
+  if(tag)s.tagged=true;
+  const task=tag?Number(tag[3]):speechTask||1;
+  if(task<speechTask)return '';
+  if(task>speechTask){
+    speechTask=task;replaceReply=true;
+  }
+  // Older peers have no explicit result boundary. Only accept simple
+  // unambiguous status messages, never arbitrary unmarked screen quotations.
+  const simple=/^(?:正在(?:打开|准备|检查|处理|查找|确认)|已(?:经)?(?:打开|关闭|完成|停止|取消|找到)|操作完成|任务完成)(?:日历|计算器|浏览器|设置|应用|窗口|任务|操作|文件夹)?[。！.!]?$/.test(text);
+  const restricted=cmd.sensitive||cmd.private||cmd.visibility==='private'||
+    plainText(cmd.text,2500)!==line||cmd.text.length>2500;
+  const displayOnly=restricted||((marked||!tag)&&!simple)||(!tag&&s.tagged&&!marked);
+  const notice=marked&&displayOnly&&!restricted;
+  const final=tag&&tag[1]!=='仅显示'?tag[1]==='结果':kind?(!kind.includes('进度')&&kind!=='状态'):!text.startsWith('正在');
+  const original=displayOnly&&plainText(cmd.text,2500)===line&&cmd.text.length<=2500?text:'';
+  if(original||!displayOnly||notice||!speechLines.length||speechLines.at(-1).task!==task){
+    speechLines.push({turn:s.voice.turn,task,seq:++speechSeq,final,whole:true,notice,original,text:displayOnly?'':text,at:Date.now()});
+  }
+  return text;
+}
+let replaceReply=false;
+function updateFeedback({label=feedback.label,reply=feedback.reply,safety=feedback.safety}){
+  if(label===feedback.label&&reply===feedback.reply&&safety===feedback.safety)return;
+  Object.assign(feedback,{revision:feedback.revision+1,label,reply,safety});
+}
+function resetFeedback(){
+  speechLines=[];speechTask=0;
+  updateFeedback({label:'',reply:'',safety:''});
+  replaceReply=false;
+  reply.textContent='';
+  ink.clearRect(0,0,1280,720);
+}
+function plainText(value,limit){
+  if(typeof value!=='string')return '';
+  return value.slice(0,limit).replace(/\r\n?/g,'\n')
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/gu,'').trim();
+}
+function displayText(o,limit){
+  if(!record(o))return '';
+  return plainText(o.text,limit)||plainText(o.label,limit)||plainText(o.title,limit)||plainText(o.label_text,limit);
+}
+function showLabel(e){
+  if(live?.voice&&(live.voice.paused||!live.desk.ack))return;
+  const label=cleanReply(displayText(e,256)||displayText(e.label,256));
+  if(label&&label!==feedback.label){
+    updateFeedback({label,reply:''});reply.textContent='';
+  }
+  else if(!label)updateFeedback({label:''});
+}
+function uid(){return crypto.randomUUID?crypto.randomUUID():'ff-'+Date.now()+'-'+(++seq)}
+// An opaque standby frame prevents the previous desktop from reappearing
+// before a fresh, authorized frame has crossed the native bridge.
+function resetCanvas(){
+  ctx.fillStyle='#103c37';ctx.fillRect(0,0,1280,720);
+}
+resetCanvas();
+function stop(reason='idle'){
+  const s=live;
+  if(['completed','blocked','closed'].includes(reason))keepFinalReply(s);
+  else resetFeedback();
+  live=null;phase=reason;offer='';
+  if(s){
+    clearAudio(s);
+    clearTimeout(s.decodeTimer);s.parts=null;
+    clearInterval(s.pulse);clearTimeout(s.timeout);
+    s.endGathering?.();
+    try{s.channel?.close()}catch{}
+    s.pc?.close();
+    for(const track of s.tracks)track.stop();
+    s.audio?.close().catch(()=>{});
+  }
+  resetCanvas();ink.clearRect(0,0,1280,720);reply.textContent='会话已结束';
+}
+// Only drawing namespaces may provide a reply. computer.text is keyboard input.
+const drawingType=/^(?:computer\.(?:ink|text1|label)|(?:annotations?|drawing)\.(?:text1?|label|ink))$/;
+const clearType=/^(?:computer\.annotations|annotations?|drawing)\.clear$/;
+function readReply(cmd){
+  const tool=cmd.type.endsWith('.ink')?cmd.tool:cmd.type.split('.')[1];
+  const source=['text1','text','label',undefined].includes(tool)?displayText(cmd,2500):'';
+  const line=source?cleanReply(publicLine(cmd,source)):'';
+  if(line){
+    const lines=feedback.reply&&!replaceReply&&!line.startsWith(feedback.reply)?feedback.reply+'\n'+line:line;
+    replaceReply=false;
+    updateFeedback({reply:lines.slice(-6000).replace(/^[\udc00-\udfff]/,'')});
+  }
+  return line;
+}
+function keepFinalReply(s){
+  // A separate close event can arrive between two polls. Read only the
+  // already accepted leading drawings. Never run, skip or acknowledge inputs.
+  if(!s?.desk||s.desk.dead||!canAct(s))return;
+  for(const q of s.desk.jobs){
+    const type=q.cmd.type;
+    if(q.sent||q.batch.broken||expired(q)||typeof type!=='string')break;
+    if(type==='computer.label.updated')showLabel(q.cmd);
+    else if(clearType.test(type))replaceReply=true;
+    else if(drawingType.test(type))readReply(q.cmd);
+    else break;
+  }
+}
+function draw(cmd){
+  if(typeof cmd.type!=='string'||live?.voice&&(live.voice.paused||!live.desk.ack))return false;
+  if(cmd.type==='computer.label.updated'){showLabel(cmd);return true}
+  if(clearType.test(cmd.type)){
+    // Erase the overlay, but keep the answer available to the floating bar
+    // until a new reply, task or explicit interruption replaces it.
+    replaceReply=true;
+    ink.clearRect(0,0,1280,720);reply.textContent='标注已清除';return true;
+  }
+  if(!drawingType.test(cmd.type))return false;
+  const points=(Array.isArray(cmd.points)?cmd.points:[]).slice(0,3000)
+    .map(p=>Array.isArray(p)?p:String(p).split(',')).map(p=>p.map(Number))
+    .filter(([x,y])=>Number.isFinite(x)&&Number.isFinite(y)&&x>=0&&y>=0&&x<1280&&y<720);
+  const [x,y]=points[0]||[36,64];
+  const line=readReply(cmd);
+  if(line){
+    reply.textContent=feedback.reply;reply.scrollTop=reply.scrollHeight;
+    ink.font='bold 36px sans-serif';ink.fillStyle='#132521';
+    ink.fillRect(x,y-34,Math.min(ink.measureText(line).width+16,1279-x),48);
+    ink.fillStyle='#fff';ink.fillText(line,x+8,y+2);return true;
+  }
+  if(!points.length||!['pen','eraser'].includes(cmd.tool))return false;
+  ink.save();ink.globalCompositeOperation=cmd.tool==='eraser'?'destination-out':'source-over';
+  ink.lineCap='round';ink.lineWidth=Math.min(100,Math.max(2,Number(cmd.size)||6));
+  ink.strokeStyle=({blue:'#6cc5ff',red:'#ff6464',green:'#70eb90'})[cmd.color]||'#ffe66d';
+  ink.beginPath();ink.moveTo(x,y);for(const p of points)ink.lineTo(...p);ink.stroke();ink.restore();
+  return true;
+}
+function action(c){
+  if(c.modifiers?.length || c.keys?.length)return 0;
+  if(c.type==='computer.click'&&(c.button??'left')==='left'&&(c.count??c.clicks??1)===1)return 1;
+  if(c.type==='computer.scroll'&&!(c.dx??c.delta_x??0)){
+    const d=c.dy??c.delta_y??c.y;
+    if(Number.isFinite(d)&&d)return d<0?2:3;
+  }
+  if(c.type==='computer.text'&&c.text==='方案A12，测试完成')return 4;
+  return 0;
+}
+
+// The local host starts a task after the two OS permissions. No server event can
+// create a task, choose a new one, or enable input. Never execute channel data.
+const MAX_AGE=12000, FRAME_AGE=1500, CONFIRM_AGE=60000;
+function requireValue(ok){if(!ok)throw Error('unsupported')}
+function record(v){return v!==null&&typeof v==='object'&&!Array.isArray(v)}
+function axis(v,base,size){
+  if(v===undefined){requireValue(base>=0);return base}
+  if(record(v)){
+    requireValue(('absolute' in v)!==('relative' in v));
+    if('relative' in v){
+      requireValue(base>=0&&Number.isFinite(v.relative));
+      v=base+v.relative;
+    }else v=v.absolute;
+  }
+  requireValue(Number.isFinite(v)&&v>=0&&v<size);
+  return Math.min(size-1,Math.round(v));
+}
+function point(c,p){
+  requireValue(record(c));
+  return {x:axis(c.x,p.x,1280),y:axis(c.y,p.y,720)};
+}
+function cleanKey(v){
+  requireValue(typeof v==='string'&&v.length>0&&v.length<=32);
+  const k=v.toLowerCase();
+  const aliases={cmd:'ctrl',command:'ctrl',control:'ctrl',return:'enter',esc:'escape',' ':'space',
+    arrowup:'up',arrowdown:'down',arrowleft:'left',arrowright:'right',page_up:'pageup',page_down:'pagedown'};
+  return Object.hasOwn(aliases,k)?aliases[k]:k;
+}
+function chord(keys){
+  requireValue(Array.isArray(keys)&&keys.length&&keys.length<=3);
+  const all=keys.map(cleanKey),key=all.pop();
+  const mods=new Set(all);
+  requireValue(mods.size===all.length&&all.every(m=>m==='ctrl'||m==='shift'));
+  const prefix=(mods.has('ctrl')?'ctrl+':'')+(mods.has('shift')?'shift+':'');
+  const nav=['left','right','up','down','home','end','pageup','pagedown'];
+  if(!prefix){
+    requireValue(nav.includes(key)||['enter','escape','tab','space','backspace','delete'].includes(key)||/^[!-~]$/.test(key));
+  }else{
+    requireValue(nav.includes(key)||(prefix==='shift+'&&['tab','enter'].includes(key))||
+      (prefix==='ctrl+'&&/^[acxzyfsbiu]$/.test(key))||(prefix==='ctrl+shift+'&&key==='z'));
+  }
+  return prefix+key;
+}
+function payload(text){
+  requireValue(typeof text==='string'&&text.length>0&&text.length<=2048&&
+    !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text));
+  // Reject unpaired surrogates before they reach the native text encoder.
+  encodeURIComponent(text);
+  return text;
+}
+function promptText(c){
+  const lines=[];
+  for(const k of ['title','prompt','text','message','description','action','body','detail','reason']){
+    const v=typeof c[k]==='string'?c[k].trim():'';
+    if(v&&!lines.includes(v))lines.push(v);
+  }
+  return payload(lines.join('\n')||'云端请求人工确认');
+}
+function parseDesktop(d,c){
+  requireValue(record(c));
+  const a={seq:0,kind:'',x:-1,y:-1,x2:-1,y2:-1,delta:0,count:1,key:'',text:''};
+  const mods=c.modifiers??[];
+  requireValue(Array.isArray(mods)&&mods.length<=2);
+  const kind=c.type;
+  if(!['computer.press','computer.hotkey'].includes(kind))requireValue(!mods.length);
+  if(d.drag)requireValue(['computer.move','computer.release','computer.wait','computer.sleep','computer.stop','computer.hangup'].includes(kind));
+  if(d.mods.size)requireValue(!['computer.click','computer.text','computer.drag','computer.scroll'].includes(kind));
+  if(kind==='computer.stop'||kind==='computer.hangup'||kind==='hangup')return {local:'end'};
+  if(kind==='computer.inspect')return {local:'inspect'};
+  if(kind==='computer.confirm.cancel')return {local:'noop'};
+  if(kind==='computer.confirm')return {...a,kind:'confirm',text:promptText(c)};
+  if(kind==='computer.wait'||kind==='computer.sleep'){
+    const milliseconds=c.ms??((c.duration??c.seconds??0.25)*1000);
+    requireValue(Number.isFinite(milliseconds)&&milliseconds>=0&&milliseconds<=10000);
+    return {local:'wait',ms:Math.round(milliseconds)};
+  }
+  if(kind==='computer.text')return {...a,kind:'text',text:payload(c.text)};
+  if(kind==='computer.hotkey'||kind==='computer.press'){
+    const held=[...d.mods,...mods];
+    if(kind==='computer.press'&&c.character&&!held.length){
+      return {...a,kind:'text',text:payload(c.character)};
+    }
+    const keys=kind==='computer.press'?[c.character||c.key]:(c.keys??[c.name]);
+    requireValue(Array.isArray(keys)&&keys.length>0&&keys.length<=3);
+    return {...a,kind:'key',key:chord([...held,...keys])};
+  }
+  if(kind==='computer.hold'||kind==='computer.release'){
+    const v=c.key??c.button, k=v===undefined?'':cleanKey(v);
+    if(kind==='computer.hold'){
+      if(k==='left'){requireValue(!d.mods.size);d.drag=point({},d.pos)}
+      else {requireValue(k==='ctrl'||k==='shift');d.mods.add(k)}
+    }else{
+      if(!k)d.mods.clear();
+      else if(k!=='left'){requireValue(k==='ctrl'||k==='shift');d.mods.delete(k)}
+      if((!k||k==='left')&&d.drag){
+        const from=d.drag;d.drag=null;
+        if(from.x!==d.pos.x||from.y!==d.pos.y)return {...a,kind:'drag',...from,x2:d.pos.x,y2:d.pos.y};
+      }
+    }
+    return {local:'noop'};
+  }
+  if(kind==='computer.drag'){
+    requireValue((c.button??'left')==='left');
+    const from=point(c.from??{},d.pos);
+    if(!('to' in c||'x' in c||'y' in c)){d.drag=from;d.pos=from;return {local:'noop'}}
+    const to=point(c.to??c,from);
+    return {...a,kind:'drag',...from,x2:to.x,y2:to.y};
+  }
+  if(kind==='computer.move'){
+    requireValue('x' in c||'y' in c);
+    const to=point(c,d.pos);
+    // A split drag is emitted as one bounded down/move/up when released.
+    if(d.drag){d.pos=to;return {local:'noop'}}
+    return {...a,kind:'move',...to};
+  }
+  if(kind==='computer.click'){
+    const count=c.count??c.clicks??1,button=c.button??'left';
+    requireValue((button==='left'&&(count===1||count===2))||(button==='right'&&count===1));
+    return {...a,kind:button==='left'?'click':'right',count,...point(c,d.pos)};
+  }
+  if(kind==='computer.scroll'){
+    const legacy=!('dx' in c||'delta_x' in c||'dy' in c||'delta_y' in c||'x' in c)&&typeof c.y==='number';
+    const dx=c.dx??c.delta_x??0,dy=c.dy??c.delta_y??(legacy?c.y:0);
+    requireValue(Number.isFinite(dx)&&Number.isFinite(dy)&&(!!dx!==!!dy));
+    const raw=dx||dy;
+    const delta=Math.sign(raw)*Math.max(1,Math.min(1200,Math.round(Math.abs(raw))));
+    return {...a,kind:dx?'hscroll':'scroll',delta,...point(legacy?{}:c,d.pos)};
+  }
+  throw Error('unsupported');
+}
+function resultFor(s,id,ok){
+  const r={command_id:id,status:ok?'succeeded':'failed',timestamp:Math.round((performance.now()-s.start)*1000)};
+  if(!ok)r.code='execution_failed';
+  return r;
+}
+function sendResults(s,results){
+  if(results.length&&s===live&&s.channel.readyState==='open'){
+    s.channel.send(JSON.stringify({event_id:'evt_'+uid(),type:'computer.command.results',results,held_modifiers:[...(s.desk?.mods??[])]}));
+  }
+}
+function fresh(s){
+  return s.sharing&&performance.now()-s.frameAt<FRAME_AGE&&Date.now()-s.frameWall<FRAME_AGE;
+}
+function deskReady(s,id){
+  return !!s?.desk&&id===sequence&&s.created&&s.channel.readyState==='open'&&!s.desk.dead;
+}
+// Freeze an existing desktop peer only. A disconnect never creates a new
+// peer, asks for another permission or retries any pending command.
+function invalidateFrame(s){
+  s.decodeId=(s.decodeId||0)+1;
+  clearTimeout(s.decodeTimer);s.decoding=false;s.parts=null;
+  s.frameAt=s.frameWall=-Infinity;
+  s.video.enabled=false;
+  ctx.fillStyle='#000';ctx.fillRect(0,0,1280,720);
+  s.recovery.ticket=0;
+  s.recovery.drawnAt=s.recovery.measuredAt=undefined;
+}
+function freeze(s){
+  if(s!==live||!s)return false;
+  if(!deskReady(s,sequence)||!s.voice||!s.sharing||!s.video||s.video.readyState!=='live'){
+    stop('lost');return false;
+  }
+  if(s.recovery)return true;
+  const d=s.desk,v=s.voice;
+  s.recovery={start:performance.now(),wall:Date.now(),turn:v.turn,discard:[]};
+  s.pending='';d.ack=false;d.waiting=true;
+  v.paused=true;v.spoke=false;
+  clearAudio(s);invalidateFrame(s);
+  d.mods.clear();d.drag=null;d.pos={x:-1,y:-1};
+  for(const id of v.streams)s.blocked.add(id);
+  v.streams.clear();
+  // A claimed action could already have reached the OS. Do not report a
+  // failed execution for it or let a duplicate id reach the executor.
+  s.uncertain??=new Set();
+  for(const q of d.jobs.splice(0)){
+    if(q.sent)s.uncertain.add(q.id);
+    else{
+      const r=resultFor(s,q.id,false);
+      s.seen.set(q.id,r);s.recovery.discard.push(r);
+    }
+  }
+  resetFeedback();
+  clearTimeout(s.timeout);
+  s.timeout=setTimeout(()=>{if(s===live&&s.recovery)stop('recoveryTimeout')},10000);
+  return true;
+}
+function transportChanged(s){
+  if(live!==s)return;
+  const states=[s.pc.connectionState,s.pc.iceConnectionState];
+  if(states.some(v=>v==='failed'||v==='closed')){stop('lost');return}
+  if(states.includes('disconnected')&&freeze(s)&&s.recovery.ticket)invalidateFrame(s);
+}
+function samePeer(s){
+  return s.pc?.connectionState==='connected'&&
+    ['connected','completed'].includes(s.pc.iceConnectionState)&&s.channel.readyState==='open';
+}
+function expiredRecovery(r){
+  return performance.now()-r.start>=10000||Date.now()-r.wall>=10000;
+}
+function recover(s,id){
+  if(id!==sequence||!s||!freeze(s))return 'stop';
+  const r=s.recovery;
+  transportChanged(s);
+  if(live!==s)return 'stop';
+  if(expiredRecovery(r)){stop('recoveryTimeout');return 'stop'}
+  if(s.voice.turn!==r.turn||!s.voice.paused){stop('lost');return 'stop'}
+  if(!samePeer(s)||s.checking)return 'wait';
+  if(!r.ticket){
+    r.ticket=s.ticket=(s.ticket||0)+1;
+    r.after=performance.now();r.afterWall=Date.now();
+  }
+  // Observe a second post-draw sample. Bytes from while the track was
+  // disabled or an in-flight getStats() cannot certify the new picture.
+  if(r.drawnAt!==undefined&&s.statsAt>r.drawnAt&&fresh(s)){
+    if(r.measuredAt===undefined){
+      r.measuredAt=s.statsAt;r.frames=s.framesSent;r.bytes=s.sentVideo;r.drawn=s.drawn;
+    }else if(s.statsAt>r.measuredAt&&s.drawn>r.drawn&&
+        (s.framesSent>r.frames||s.sentVideo>r.bytes)){
+      sendResults(s,r.discard);
+      s.recoveredTurn=r.turn;
+      s.recovery=null;
+      clearTimeout(s.timeout);
+      phase='ready';
+      return 'ok';
+    }
+  }
+  return 'frame|'+r.ticket;
+}
+// A microphone is always acquired in the host after the system's prompt.
+// ArkWeb gets short, transient 48 kHz mono s16le batches, never account data.
+function voiceTurn(s,id,turn){
+  return deskReady(s,id)&&!!s.voice&&s.voice.turn===turn;
+}
+function clearAudio(s){
+  const v=s?.voice;
+  if(!v)return;
+  if(s.outAudio)s.outAudio.enabled=false;
+  for(const node of v.nodes){
+    node.onended=null;
+    try{node.stop()}catch{}
+    node.disconnect();
+  }
+  v.nodes.clear();
+  v.tail=0;
+  if(v.spoke&&s.audio.currentTime<v.audibleAt)v.spoke=false;
+}
+function openTurn(s,turn,continuing){
+  const v=s.voice={turn,continuing,nodes:new Set(),tail:0,paused:false,muted:continuing,streams:new Set(),
+    spoke:continuing,audibleAt:0,awaitAudio:performance.now()};
+  s.outAudio.enabled=false;
+  if(s.audio.state!=='running')s.audio.resume().catch(()=>{});
+  const d=s.desk;
+  d.start=performance.now();d.startWall=Date.now();d.after=d.start;
+  d.ack=false;d.pos={x:-1,y:-1};d.mods.clear();d.drag=null;
+}
+// When the embedded engine omits currentDirection, check the applied answer
+// for this exact sender. Never treat a local offer as negotiated consent.
+function audioGate(s){
+  if(!s.outAudio||s.outAudio.readyState!=='live')return 6;
+  if(!s.audio||s.audio.state==='closed')return 7;
+  const trans=s.opus,dir=trans?.currentDirection;
+  if(!trans||trans.stopped||trans.sender&&trans.sender.track!==s.outAudio)return 8;
+  if(dir==='recvonly')return 9;
+  if(dir==='inactive')return 10;
+  if(dir!=='sendrecv'&&dir!=='sendonly'){
+    if(dir!=null||trans.mid==null||trans.sender?.track!==s.outAudio||s.pc?.signalingState!=='stable')return 11;
+    const parts=(s.pc.currentRemoteDescription?.sdp||s.pc.remoteDescription?.sdp||'').split(/\r?\nm=/);
+    const session=parts.shift();
+    const media=parts.find(m=>/^audio [1-9]\d* /.test(m)&&m.split(/\r?\n/).includes('a=mid:'+trans.mid));
+    if(!media)return 11;
+    const direction=m=>m.match(/^a=(sendonly|recvonly|inactive|sendrecv)\r?$/m)?.[1];
+    if(!['recvonly','sendrecv'].includes(direction(media)||direction(session)||'sendrecv'))return 12;
+  }
+  if(s.audio.state!=='running'){
+    if(!s.resuming&&s.audio.resume&&(!s.resumeAt||performance.now()-s.resumeAt>=2000)){
+      s.resuming=true;s.resumeAt=performance.now();
+      s.audio.resume().catch(()=>{}).finally(()=>{s.resuming=false});
+    }
+    return 13;
+  }
+  return 0;
+}
+function voiceGate(s,id,turn){
+  if(!s||id!==sequence)return 1;
+  if(!s.created)return 2;
+  if(s.channel?.readyState!=='open')return 3;
+  if(s.checking)return 4;
+  if(s.pilot||turn===1&&s.desk)return 5;
+  if(turn>1&&(!deskReady(s,id)||!s.voice?.paused||turn!==s.voice.turn+1))return 14;
+  return audioGate(s);
+}
+function voiceStatus(s,id,turn){
+  if(!s&&id===sequence&&['completed','blocked','closed','unverified'].includes(phase))return 'ended';
+  if(!voiceTurn(s,id,turn))return 'error';
+  if(s.recovery)return 'wait';
+  const v=s.voice;
+  if(v.paused)return 'paused';
+  if(v.muted)return 'muted';
+  if(audioGate(s))return 'wait';
+  if(!s.desk.ack&&!v.audioReady)return performance.now()-s.desk.start<60000?'wait':'error';
+  v.audioReady=true;
+  return 'ready';
+}
+function pushMic(s,id,turn,b64){
+  const status=voiceStatus(s,id,turn);
+  if(status!=='ready')return status==='wait'||status==='ended'?'wait':'no';
+  if(typeof b64!=='string'||!b64.length||b64.length>25600||!/^[a-zA-Z0-9+/]+={0,2}$/.test(b64))return 'no';
+  const v=s.voice,a=s.audio;
+  try{
+    const raw=atob(b64);
+    if(!raw.length||raw.length%2!==0||raw.length>19200)return 'no';
+    const t=a.currentTime;
+    // Back pressure, never store a stream to replay after a suspended window.
+    if(v.nodes.size>=32||Math.max(v.tail-t,0)+raw.length/96000>0.35)return 'wait';
+    const buf=a.createBuffer(1,raw.length/2,48000),f=buf.getChannelData(0);
+    let peak=0;
+    for(let i=0;i<f.length;i++){
+      const sample=(raw.charCodeAt(i*2)|(raw.charCodeAt(i*2+1)<<8))<<16>>16;
+      f[i]=sample/32768;
+      peak=Math.max(peak,Math.abs(sample));
+    }
+    const node=a.createBufferSource();
+    node.buffer=buf;
+    node.connect(s.dst);
+    node.onended=()=>{v.nodes.delete(node);node.disconnect()};
+    const start=v.tail>t+0.006?v.tail:t+0.04;
+    s.pcm=(s.pcm||0)+raw.length;
+    s.outAudio.enabled=true;
+    node.start(start);
+    v.nodes.add(node);
+    v.tail=start+buf.duration;
+    // Mic activity is a local guard, not a transcription or server receipt.
+    // An explicit "continue" can be spoken or issued via the user's button.
+    if(!v.spoke&&peak>=96){
+      v.spoke=true;
+      v.audibleAt=start;
+    }
+    return 'yes';
+  }catch{return 'no'}
+}
+function canAct(s){
+  const v=s.voice;
+  return !s.recovery&&!s.desk.waiting&&s.desk.ack&&(!v||(!v.paused&&v.spoke&&s.audio.currentTime>=v.audibleAt));
+}
+function pauseVoice(s,id,turn){
+  if(!voiceTurn(s,id,turn))return 'no';
+  const v=s.voice,d=s.desk;
+  if(v.paused)return 'yes';
+  // Close the local gate before notifying the remote end. Invalidate pending
+  // input, streamed command ids, a split drag and any time-delayed operation.
+  v.paused=true;d.ack=false;s.pending='';
+  resetFeedback();
+  clearAudio(s);
+  d.drag=null;d.mods.clear();
+  for(const id of v.streams)s.blocked.add(id);
+  v.streams.clear();
+  try{
+    while(d.jobs.length)resolveHead(s,false);
+    submit(s,'[Planner] Hold. The user has paused. Stop all work immediately. Do not send more actions, and wait for a new typed directive.');
+    s.pending='';phase='ready';
+    return 'yes';
+  }catch{stop('lost');return 'no'}
+}
+function resumeVoice(s,id,turn,continuing,waiting){
+  if(!deskReady(s,id)||s.recovery||!s.voice?.paused||!Number.isSafeInteger(turn)||
+     turn!==s.voice.turn+1||s.checking)return 'no';
+  if(s.recoveredTurn===s.voice.turn&&(continuing||!fresh(s)))return 'no';
+  openTurn(s,turn,continuing===true);
+  resetFeedback();
+  s.desk.waiting=!!waiting||!fresh(s);
+  try{
+    submit(s,continuing===true?
+      'DESKTOP TASK. The user explicitly chose Continue. Inspect the current screen again and continue the previous spoken task from here. Never replay a past action. Follow new spoken corrections.':
+      'DESKTOP TASK. The user ended the previous task. Discard its unfinished actions. Wait for the next spoken request, then act only on that new request.');
+    return s.desk.waiting?'held':'yes';
+  }catch{stop('lost');return 'no'}
+}
+function resolveHead(s,ok,output){
+  const d=s.desk,q=d.jobs.shift();
+  if(!ok){
+    blocked(s,9);
+    q.batch.broken=true;
+    d.mods.clear();d.drag=null;
+    phase='restricted';
+  }
+  const r=resultFor(s,q.id,ok);
+  if(output)r.output=output;
+  s.seen.set(q.id,r);
+  sendResults(s,[r]);
+}
+function failDesk(s){
+  const d=s.desk;
+  d.dead=true;
+  while(d.jobs.length)resolveHead(s,false);
+  return 'stop';
+}
+function cancelConfirm(s,c){
+  const target=c.target_command_id??c.confirm_id??c.command_id;
+  if(s.desk.jobs.some(q=>q.cmd.type==='computer.confirm'&&(!target||q.id===target)))failDesk(s);
+}
+function enqueueDesktop(s,e){
+  const d=s.desk,batch={broken:false};
+  if(!Array.isArray(e.updates)||e.updates.length>300){failDesk(s);return}
+  for(const u of e.updates){
+    const id=u?.command_id;
+    if(typeof id!=='string'||!id.trim()||id.length>200)continue;
+    if(s.uncertain?.has(id))continue;
+    if(s.recovery){
+      s.blocked.add(id);
+      if(u.op==='ready'&&!s.seen.has(id)){
+        if(s.recovery.discard.length>=300){stop('protocol');return}
+        const r=resultFor(s,id,false);s.seen.set(id,r);s.recovery.discard.push(r);
+      }
+      continue;
+    }
+    if(u.op!=='ready'){
+      if(!canAct(s)||s.checking)s.blocked.add(id);
+      else if(s.voice)s.voice.streams.add(id);
+      continue;
+    }
+    if(s.seen.has(id)){sendResults(s,[s.seen.get(id)]);continue}
+    if(d.jobs.some(q=>q.id===id))continue;
+    s.incoming=(s.incoming||0)+1;
+    if(s.voice)s.voice.streams.delete(id);
+    const c=record(u.command)?u.command:{};
+    if(c.type==='computer.confirm.cancel')cancelConfirm(s,c);
+    const capture=u.input_video_capture_ntp_ms;
+    // NTP wall-clock timestamps, when supplied, include the 1900 to 1970 epoch offset.
+    // A new id and ordered ACK do not prove which picture produced an
+    // action. After a gap require a capture time in the new spoken turn.
+    // Display-only annotations and terminal events cannot inject input.
+    const viewOnly=drawingType.test(c.type)||clearType.test(c.type)||
+      ['computer.label.updated','computer.stop','computer.hangup','hangup'].includes(c.type);
+    const stamp=Number.isFinite(capture)&&capture>2208988800000?capture-2208988800000:null;
+    if(s.recoveredTurn&&!viewOnly&&canAct(s)&&!s.checking&&!s.blocked.has(id)&&!d.dead&&
+      (stamp===null||stamp>Date.now()+1000)){
+      stop('unverified');return;
+    }
+    const stale=stamp!==null&&stamp<Math.max(d.startWall-(s.voice?0:2500),Date.now()-MAX_AGE);
+    if(!canAct(s)||s.checking||s.blocked.has(id)||d.dead||stale){
+      blocked(s,stale?1:s.checking?2:d.waiting?3:s.voice?.paused?4:!d.ack?5:s.blocked.has(id)?6:d.dead?7:8);
+      const r=resultFor(s,id,false);s.seen.set(id,r);sendResults(s,[r]);batch.broken=true;continue;
+    }
+    if(d.jobs.length>=64){failDesk(s);return}
+    d.jobs.push({id,cmd:c,batch,at:performance.now(),wall:Date.now()});
+  }
+}
+function expired(q){
+  const ttl=q.cmd.type==='computer.confirm'?CONFIRM_AGE:MAX_AGE;
+  return performance.now()-q.at>=ttl||Date.now()-q.wall>=ttl;
+}
+function nextDesktop(s,id){
+  if(!s&&id===sequence&&phase==='unverified')return '';
+  if(!deskReady(s,id))return 'stop';
+  const d=s.desk,now=performance.now();
+  if(s.checking||s.voice?.paused)return '';
+  if(d.waiting)return '';
+  if(!d.ack)return now-d.start>=60000?failDesk(s):'';
+  if(!canAct(s))return '';
+  while(d.jobs.length){
+    const q=d.jobs[0];
+    if(expired(q))return failDesk(s);
+    if(q.sent)return '';
+    if(q.batch.broken){resolveHead(s,false);continue}
+    if(draw(q.cmd)){phase='reply';resolveHead(s,true);continue}
+    if(!fresh(s)||s.frameAt<=d.after){
+      q.waitSince??=now;
+      return now-q.waitSince>=FRAME_AGE?failDesk(s):'';
+    }
+    if(!q.action){
+      try {q.action=parseDesktop(d,q.cmd)}catch{
+        if(q.cmd.type==='computer.confirm')return failDesk(s);
+        resolveHead(s,false);continue;
+      }
+    }
+    const a=q.action;
+    if(a.local==='end'){
+      resolveHead(s,true);stop('completed');return '';
+    }
+    if(a.local==='wait'){
+      q.resume??=now+a.ms;
+      if(now<q.resume)return '';
+    }
+    if(a.local){
+      resolveHead(s,true,a.local==='inspect'?'HarmonyOS PC 1280x720':'');
+      continue;
+    }
+    q.sent=true;
+    a.seq=++d.seq;
+    return JSON.stringify(a);
+  }
+  return '';
+}
+
+function submit(s,text){
+  if(s.spoken&&s.voice&&!s.voice.paused&&text.startsWith('DESKTOP TASK.')){
+    const round=s.voice.turn;
+    text+=' For this turn use text1 prefixes [进度'+round+'.1], [结果'+round+'.1], [仅显示'+round+'.1]. Keep '+round+' before the dot, increment the number after the dot for each new spoken request. Do not change it for updates of the same request. Always include a public 结果 summary. Reserve 仅显示 for private details only.';
+  }
+  s.pending='evt_'+uid();
+  s.channel.send(JSON.stringify({event_id:s.pending,type:'input.text.append',source:'typed',text,submission_id:uid()}));
+  phase='sent';
+}
+function receive(s,data){
+  if(s!==live||typeof data!=='string'||data.length>524288)return;
+  let e;try{e=JSON.parse(data)}catch{return}
+  if(e?.type==='session.created'){
+    s.created=true;
+    if(s.channel.readyState==='open'){phase='ready';clearTimeout(s.timeout)}
+    return;
+  }
+  if(e?.type==='session.closed'||e?.type==='error'){
+    const exhausted=['usage_limit_reached','insufficient_quota','quota_exceeded'].includes(e.error?.code);
+    stop(exhausted?'quota':e.type==='error'?'server':'closed');return
+  }
+  if(!s.created)return;
+  if(e?.type==='computer.safety.started'){
+    speechLines=[];
+    s.checking=true;updateFeedback({safety:'正在进行安全检查'});return;
+  }
+  if(e?.type==='computer.safety.finished'){
+    if(e.outcome!=='allowed'){
+      const why=plainText(e.explanation,512);
+      updateFeedback({safety:'安全检查已阻止操作'+(why?' · '+why:'')});
+      stop('blocked');return;
+    }
+    s.checking=false;updateFeedback({safety:''});return;
+  }
+  if(e.type==='input.accepted'){if(s.pending&&e.client_event_id===s.pending){phase='accepted';if(s.pilot)s.approved=true;if(s.desk)s.desk.ack=true};return}
+  if(e.type==='computer.label.updated'){showLabel(e);return}
+  if(typeof e.type==='string'&&(drawingType.test(e.type)||clearType.test(e.type))){if(draw(e))phase='reply';return}
+  if(s.desk){
+    if(e.type==='computer.confirm.cancel'){cancelConfirm(s,e);return}
+    if(['computer.stop','computer.hangup','hangup'].includes(e.type)){stop('completed');return}
+    if(e.type==='computer.commands')enqueueDesktop(s,e);
+    return;
+  }
+  if(e.type!=='computer.commands'||!Array.isArray(e.updates))return;
+  for(const u of e.updates){
+    if(u?.op!=='ready'&&typeof u?.command_id==='string'&&u.command_id.length<=200)s.blocked.add(u.command_id);
+  }
+  const results=[];
+  for(const u of e.updates.slice(0,300)){
+    if(u?.op!=='ready')continue;
+    const id=u.command_id||u.id;
+    if(typeof id!=='string'||id.length>200)continue;
+    if(s.seen.has(id)){results.push(s.seen.get(id));continue}
+    const cmd=u.command||{};
+    if(cmd.type==='computer.hangup'||cmd.type==='hangup'){stop('closed');return}
+    if(cmd.type==='computer.stop'){stop('closed');return}
+    if(s.queue.some(q=>q.id===id))continue;
+    const n=action(cmd),kind=n===3?2:n;
+    if(n && !s.checking && s.approved && !s.kinds.has(kind) && performance.now()<s.until){
+      s.kinds.add(kind);s.queue.push({id,n,at:performance.now()});continue;
+    }
+    const ok=draw(cmd);
+    const result={command_id:id,status:ok?'succeeded':'failed',timestamp:Math.round((performance.now()-s.start)*1000)};
+    if(!ok)result.code='execution_failed';
+    if(ok)phase='reply';
+    else if(phase!=='reply')phase='restricted';
+    s.seen.set(id,result);results.push(result);
+  }
+  if(results.length)s.channel.send(JSON.stringify({event_id:'evt_'+uid(),type:'computer.command.results',results,held_modifiers:[]}));
+}
+function codec(sender,kind,name){
+  const list=RTCRtpSender.getCapabilities(kind)?.codecs.filter(c=>c.mimeType.toLowerCase()===name&&
+    (kind!=='video'||/packetization-mode=1/.test(c.sdpFmtpLine||'')))||[];
+  if(!list.length)throw Error('codec');
+  sender.setCodecPreferences(list);
+}
+async function negotiate(s){
+  const pc=s.pc=new RTCPeerConnection({iceServers:[]});
+  pc.onconnectionstatechange=pc.oniceconnectionstatechange=()=>transportChanged(s);
+  const video=s.video=canvas.captureStream(10).getVideoTracks()[0];s.tracks.push(video);
+  codec(pc.addTransceiver(video,{direction:'sendonly'}),'video','video/h264');
+  s.audio=new AudioContext({sampleRate:48000});
+  const dst=s.dst=s.audio.createMediaStreamDestination();
+  const silent=s.audio.createConstantSource();silent.offset.value=0;silent.connect(dst);silent.start();
+  s.audio.resume().catch(()=>{});
+  const audio=s.outAudio=dst.stream.getAudioTracks()[0];s.tracks.push(audio);
+  s.opus=pc.addTransceiver(audio,{direction:'sendrecv'});
+  codec(s.opus,'audio','audio/opus');
+  const dc=s.channel=pc.createDataChannel('',{negotiated:true,id:0,ordered:true});
+  dc.onmessage=event=>{try{receive(s,event.data)}catch{if(live===s)stop('protocol')}};
+  dc.onopen=()=>{if(s===live&&s.created){phase='ready';clearTimeout(s.timeout)}};
+  dc.onclose=dc.onerror=()=>{if(s===live)stop('lost')};
+  s.pulse=setInterval(()=>{
+    if(live!==s)return;
+    if(s.recovery){
+      if(expiredRecovery(s.recovery)){stop('recoveryTimeout');return}
+      if(s.recovery.drawnAt!==undefined&&!fresh(s))invalidateFrame(s);
+    }else if(s.voice&&s.sharing&&!fresh(s)&&!freeze(s))return;
+    sampleTransport(s);
+    if(!s.sharing){
+      ctx.fillStyle='#103c37';ctx.fillRect(760,590,460,90);
+      // Keep the video track producing frames during the initial handshake.
+      ctx.fillStyle='#113d38';ctx.fillRect(760+((Date.now()/6)%380),636,2,2);
+    }
+  },150);
+  await pc.setLocalDescription(await pc.createOffer());
+  if(s!==live)return;
+  if(pc.iceGatheringState!=='complete'){
+    await new Promise(resolve=>{
+      // Unblock this peer immediately when the owner stops or replaces it.
+      const finish=()=>{
+        clearTimeout(timer);
+        pc.onicegatheringstatechange=null;
+        s.endGathering=null;
+        resolve();
+      };
+      const timer=setTimeout(finish,5500);
+      s.endGathering=finish;
+      pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==='complete')finish()};
+    });
+  }
+  if(s!==live)return;
+  offer=pc.localDescription.sdp;
+  if(!offer.includes('a=candidate:')){stop('ice');return}
+  phase='offer';
+}
+function blocked(s,why){
+  s.dropped=(s.dropped||0)+1;s.why=why;
+}
+function sampleTransport(s){
+  const t=performance.now();
+  if(s.statsBusy||t-(s.sampleAt??-2000)<900||!s.pc?.getStats)return;
+  s.sampleAt=t;s.statsBusy=true;
+  s.pc.getStats().then(reports=>{
+    if(live!==s)return;
+    reports.forEach(r=>{
+      if(r.type!=='outbound-rtp'||r.isRemote)return;
+      const kind=r.kind||r.mediaType;
+      if(kind==='audio')s.sentAudio=r.bytesSent;
+      if(kind==='video'){
+        s.statsAt=t;
+        s.sentVideo=r.bytesSent;s.framesSent=r.framesSent;
+        if(!s.sharing||s.startBytes==null){s.baseline=r.framesSent;s.startBytes=r.bytesSent}
+      }
+    });
+  }).catch(()=>{}).finally(()=>{s.statsBusy=false});
+}
+function decodeFrame(s,b64,age){
+  if(s.decoding)return 'busy';
+  if(!Number.isFinite(age)||age<0||age>=FRAME_AGE)return 'busy';
+  s.decoding=true;
+  const at=performance.now()-age,wall=Date.now()-age;
+  const token=s.decodeId=(s.decodeId||0)+1;
+  function valid(){return live===s&&s.decodeId===token&&s.decoding}
+  function fail(){
+    if(!valid())return;
+    s.decoding=false;s.errors=(s.errors||0)+1;
+    clearTimeout(s.decodeTimer);
+  }
+  function drawFrame(img){
+    if(!valid())return;
+    try{
+      if(performance.now()-at>=FRAME_AGE||Date.now()-wall>=FRAME_AGE){fail();return}
+      const r=s.recovery;
+      if(r&&(!r.ticket||!samePeer(s)||expiredRecovery(r)||at<=r.after||wall<=r.afterWall||
+        img.width!==1280||img.height!==720)){fail();return}
+      ctx.drawImage(img,0,0,1280,720);
+      if(r){
+        s.video.enabled=true;
+        if(r.drawnAt===undefined){r.drawnAt=performance.now();s.sampleAt=-Infinity}
+      }
+      if(!s.sharing){s.baseline=s.framesSent;s.startBytes=s.sentVideo}
+      s.frameAt=at;s.frameWall=wall;s.sharing=true;
+      s.drawn=(s.drawn||0)+1;
+      s.decoding=false;clearTimeout(s.decodeTimer);
+      try{s.video?.requestFrame?.()}catch{}
+    }catch{fail()}
+  }
+  function fallback(){
+    if(!valid())return;
+    try{
+      const img=new Image();
+      img.onload=()=>drawFrame(img);img.onerror=fail;
+      img.src='data:image/jpeg;base64,'+b64;
+    }catch{fail()}
+  }
+  s.decodeTimer=setTimeout(fail,1800);
+  try{
+    if(typeof createImageBitmap!=='function'||s.errors)fallback();
+    else{
+      const bytes=Uint8Array.from(atob(b64),c=>c.charCodeAt(0));
+      createImageBitmap(new Blob([bytes],{type:'image/jpeg'})).then(img=>{
+        drawFrame(img);img.close();
+      },fallback);
+    }
+  }catch{fallback()}
+  return 'queued';
+}
+window.sky={
+  connect(id,spoken=false){
+    stop();
+    const s=live={start:performance.now(),tracks:[],seen:new Map(),blocked:new Set(),created:false,sharing:false,queue:[],kinds:new Set()};
+    s.spoken=spoken===true;
+    sequence=id;phase='gathering';reply.textContent='等待云端会话';
+    s.timeout=setTimeout(()=>{if(s===live)stop('timeout')},52000);
+    negotiate(s).catch(e=>{if(s===live)stop(e.message==='codec'?'codec':'engine')});
+  },
+  status(){return sequence+'|'+(live?.recovery?'recovering':phase)},
+  freeze(id){return id===sequence&&freeze(live)?'yes':'no'},
+  recover(id){return recover(live,id)},
+  feedback(id,revision,spoken=false){
+    if(id!==sequence)return '';
+    if(spoken&&speechLines.length&&live?.spoken&&live.voice&&!live.voice.paused&&!live.checking){
+      const speech=speechLines.splice(0,20);
+      return JSON.stringify({...feedback,speech});
+    }
+    return revision!==feedback.revision?JSON.stringify(feedback):'';
+  },
+  stopIfCurrent(id){if(id===sequence)stop()},
+  closeFeedback(id,revision,turn=0){
+    if(id!==sequence)return '';
+    // Only a stopped peer may have terminal batches. Its tracks are already closed.
+    const terminal=!live && turn>0 && (phase==='completed'||phase==='closed') && !feedback.safety;
+    if(terminal && speechLines.length>20){
+      const speech=speechLines.splice(0,20).filter(e=>e.turn===turn);
+      return JSON.stringify({...feedback,label:'',speech,more:true});
+    }
+    try{
+      if(terminal && speechLines.length){
+        const speech=speechLines.filter(e=>e.turn===turn);
+        return JSON.stringify({...feedback,label:'',speech,more:false});
+      }
+      return revision!==feedback.revision&&(phase==='blocked'||feedback.reply)?
+        JSON.stringify({...feedback,label:'',safety:phase==='blocked'?feedback.safety:''}):'';
+    }finally{stop()}
+  },
+  offer(){return offer},
+  answer(id,sdp){
+    const s=live;if(!s||id!==sequence||phase!=='offer')return;
+    phase='handshake';offer='';
+    s.pc.setRemoteDescription({type:'answer',sdp}).catch(()=>{if(live===s)stop('answer')});
+  },
+  gate(id,turn){
+    const s=live,code=voiceGate(s,id,turn);
+    const dir=['sendrecv','sendonly','recvonly','inactive'].indexOf(s?.opus?.currentDirection);
+    return [code,dir,s?.sharing?(fresh(s)?1:2):0].join('|');
+  },
+  desktop(id,text,voice=false,waiting=false){
+    const s=live;
+    if(id!==sequence||!s?.created||s.checking||(!voice&&!fresh(s))||s.pilot||s.desk||s.channel.readyState!=='open'||
+       typeof text!=='string'||!text.trim()||text.length>8192)return 'no';
+    if(voice&&audioGate(s))return 'no';
+    resetFeedback();
+    s.desk={ack:false,start:performance.now(),startWall:Date.now(),jobs:[],seq:0,pos:{x:-1,y:-1},
+      mods:new Set(),drag:null,dead:false,after:-1};
+    if(voice){openTurn(s,1,false);s.desk.waiting=!!waiting||!fresh(s)}
+    submit(s,text);
+    return voice&&s.desk.waiting?'held':'yes';
+  },
+  target(id,turn,available){
+    const s=live;
+    if(!voiceTurn(s,id,turn)||s.voice.paused)return 'no';
+    const d=s.desk,v=s.voice;
+    if(!available){
+      d.waiting=true;d.drag=null;d.mods.clear();d.pos={x:-1,y:-1};
+      for(const cmd of v.streams)s.blocked.add(cmd);
+      v.streams.clear();
+      while(d.jobs.length)resolveHead(s,false);
+      return 'yes';
+    }
+    if(!fresh(s)||s.checking)return 'wait';
+    if(d.waiting){
+      d.waiting=false;d.startWall=Date.now();d.after=s.frameAt-1;
+      if(v.spoke && d.ack){
+        d.ack=false;d.start=performance.now();
+        submit(s,'DESKTOP TASK. The target window is ready now. Inspect the new screen. Only if the user has spoken an unfinished task, reassess what remains and proceed. Do not restart completed work. Do not replay earlier input. Otherwise wait for speech.');
+      }
+    }
+    return 'yes';
+  },
+  voice(id,turn){return voiceStatus(live,id,turn)},
+  audioReason(id,turn){
+    if(!voiceTurn(live,id,turn))return '1';
+    return String(audioGate(live)||15);
+  },
+  mic(id,turn,b64){return pushMic(live,id,turn,b64)},
+  pause(id,turn){return pauseVoice(live,id,turn)},
+  resume(id,turn,continuing=false,waiting=false){return resumeVoice(live,id,turn,continuing,waiting)},
+  mute(id,turn){
+    const s=live;
+    if(!voiceTurn(s,id,turn)||s.voice.paused)return 'no';
+    s.voice.muted=true;
+    clearAudio(s);return 'yes';
+  },
+  unmute(id,turn){
+    const s=live;
+    if(!voiceTurn(s,id,turn)||s.voice.paused)return 'no';
+    s.voice.muted=false;s.voice.awaitAudio=performance.now();
+    if(s.audio.state!=='running')s.audio.resume().catch(()=>{});
+    return 'yes';
+  },
+  next(id){return nextDesktop(live,id)},
+  valid(id,seq){
+    const s=live;
+    if(!deskReady(s,id)||s.checking||!canAct(s)||!fresh(s))return 'no';
+    const q=s.desk.jobs[0];
+    return q?.sent&&q.action.seq===seq&&!expired(q)?'yes':'no';
+  },
+  finish(id,seq,ok){
+    const s=live;
+    if(!deskReady(s,id)||s.checking||!canAct(s)||typeof ok!=='boolean')return 'no';
+    const d=s.desk,q=d.jobs[0];
+    if(!q?.sent||q.action.seq!==seq)return 'no';
+    if(expired(q)){failDesk(s);return 'no'}
+    const a=q.action;
+    if(ok){
+      if(a.kind==='drag')d.pos={x:a.x2,y:a.y2};
+      else if(a.x>=0&&a.y>=0)d.pos={x:a.x,y:a.y};
+      d.after=performance.now();
+    }
+    resolveHead(s,ok);
+    if(!ok)failDesk(s);
+    return 'yes';
+  },
+  pilot(id,text){
+    const s=live;
+    if(!s?.created||s.checking||!s.sharing||s.pilot||s.desk||id!==sequence||s.channel.readyState!=='open')return 'no';
+    s.pilot=true;s.until=performance.now()+80000;
+    this.ask(id,text);
+    return 'yes';
+  },
+  take(id){
+    const s=live,q=s?.queue[0];
+    if(id!==sequence||!s?.approved||s.checking||!q)return '0';
+    if(performance.now()-q.at>12000||performance.now()>s.until)return '-1';
+    return String(q.n);
+  },
+  done(id,ok){
+    const s=live;
+    if(id!==sequence||!s?.approved||!s.queue.length)return;
+    const q=s.queue.shift();
+    const r={command_id:q.id,status:ok?'succeeded':'failed',timestamp:Math.round((performance.now()-s.start)*1000)};
+    if(!ok)r.code='execution_failed';
+    s.seen.set(q.id,r);
+    s.channel.send(JSON.stringify({event_id:'evt_'+uid(),type:'computer.command.results',results:[r],held_modifiers:[]}));
+  },
+  ask(id,text){
+    if(id!==sequence||!live?.created||live.channel.readyState!=='open')return;
+    if(!live.desk){resetFeedback();submit(live,text)}
+  },
+  metrics(id){
+    const s=live;if(!s||id!==sequence)return '';
+    return [s.drawn||0,s.errors||0,s.sharing?(fresh(s)?1:2):0,s.pcm||0,
+      s.sentAudio??-1,s.sentVideo??-1,s.framesSent??-1,s.incoming||0,s.dropped||0,s.why||0,
+      s.framesSent>s.baseline||s.sentVideo>s.startBytes?1:0].join('|');
+  },
+  piece(id,index,part,last,age,ticket=0){
+    const s=live;
+    if(!s?.created||id!==sequence)return 'off';
+    if(s.recovery?(!ticket||ticket!==s.recovery.ticket||!samePeer(s)||expiredRecovery(s.recovery)):!!ticket)return 'busy';
+    if(ticket&&(performance.now()-age<=s.recovery.after||Date.now()-age<=s.recovery.afterWall))return 'busy';
+    if(s.decoding)return 'busy';
+    if(index===0)s.parts=[];
+    if(index!==s.parts?.length||index>=96||part.length>49152)return 'invalid';
+    s.parts.push(part);
+    if(!last)return 'more';
+    const b64=s.parts.join('');s.parts=null;
+    return decodeFrame(s,b64,age);
+  },
+  frame(id,b64){
+    const s=live;if(id!==sequence||!s?.created||s.recovery)return;
+    return decodeFrame(s,b64,0);
+  },
+  stop
+};
+window.addEventListener('pagehide',()=>stop());
+</script></html>
