@@ -108,7 +108,10 @@ export class DesktopControl {
     this.log('voicePause','连接恢复中',0)
     return true
   }
-  configureVoice(contains:(x:number,y:number)=>boolean,onPause:()=>void):void{
+  private passPointer?: (send:(ready:()=>boolean)=>Promise<number>)=>Promise<number>
+  configureVoice(contains:(x:number,y:number)=>boolean,onPause:()=>void,
+    passPointer?:(send:(ready:()=>boolean)=>Promise<number>)=>Promise<number>):void{
+    this.passPointer=passPointer
     this.voice=true
     this.overBar=contains
     this.interruption=onPause
@@ -123,7 +126,7 @@ export class DesktopControl {
     this.gateStart=now()
     this.lastGate=''
     this.state='listen'
-    this.log('voiceScope','整屏操作 · 浮窗区域受保护',0)
+    this.log('voiceScope','整屏操作 · 浮窗重叠时检查穿透条件',0)
     this.blocked=''
     this.log('voiceSwitch',continuing?'正在请求继续':'正在接入语音，无需倒计时',0)
     return true
@@ -385,25 +388,40 @@ export class DesktopControl {
     const x2=op.kind==='drag'?this.screen.coord(op.x2,true):0
     const y2=op.kind==='drag'?this.screen.coord(op.y2,false):0
     if(x<0 || y<0 || x2<0 || y2<0)return -1013
-    if(this.voice){
-      if(this.overBar(x,y)){this.avoidX=x;this.avoidY=y;return -1014}
-      if(op.kind==='drag'){
-        for(let i=1;i<=8;i++){
-          const dx=Math.round(x+(x2-x)*i/8)
-          const dy=Math.round(y+(y2-y)*i/8)
-          if(this.overBar(dx,dy)){this.avoidX=dx;this.avoidY=dy;return -1014}
-        }
-      }
-    }
     const kind=op.kind==='click' && op.count===2?'double':op.kind
     let delta=0
     if(kind==='scroll' || kind==='hscroll'){
       if(!Number.isFinite(op.delta) || op.delta===0)return -1003
       delta=Math.sign(op.delta)*Math.min(1200,Math.max(1,Math.round(Math.abs(op.delta))))
     }
+    if(this.voice){
+      // Match all eight integer coordinates emitted by desktopPointer in probe.cpp.
+      const steps=op.kind==='drag'?8:0
+      for(let i=0;i<=steps;i++){
+        const dx=x+Math.trunc((x2-x)*i/8)
+        const dy=y+Math.trunc((y2-y)*i/8)
+        if(!this.overBar(dx,dy))continue
+        const stamp=this.generation
+        const pass=this.passPointer
+        let rc=-1014
+        if(pass && this.stopKey && probe.desktopStopCode()===0){
+          rc=await pass(async(ready:()=>boolean):Promise<number>=>{
+            if(stamp!==this.generation || !await this.check() || stamp!==this.generation ||
+              await this.run('sky.valid('+this.id+','+op.seq+')')!=='yes')return -1006
+            if(stamp!==this.generation || !this.safe() || this.lastSeq!==op.seq)return -1006
+            if(probe.desktopStopCode()!==0 || !ready())return -1014
+            return probe.desktop(kind,x,y,x2,y2,delta,'')
+          })
+        }
+        if(rc===-1014 && stamp===this.generation){this.avoidX=dx;this.avoidY=dy}
+        return rc
+      }
+    }
     return probe.desktop(kind,x,y,x2,y2,delta,'')
   }
   private reason(rc:number):string {
+    if(rc===-1016)return '鼠标操作结果未确认，已停止，请检查目标应用'
+    if(rc===-1015)return '浮窗未能恢复点击，已停止操控'
     if(rc===-1014)return '操作位置与语音浮窗重叠，移开浮窗后再试'
     if(rc===-1011)return '剪贴板写入受限或内容已变，未粘贴'
     if(rc===-1012)return '中文或多行输入需先同意使用剪贴板'

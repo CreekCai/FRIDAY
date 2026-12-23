@@ -222,6 +222,61 @@ async function test(){
     s.batch(op);await s.frame()
     assert(!s.calls.length && s.recording && s.logs.some(r=>r[1].includes('浮窗')))
   }
+  // Run actual pointer dispatch, channel validity and the three-layer host.
+  const hostSrc=fs.readFileSync('entry/src/main/ets/pages/FloatHost.ets','utf8')
+    .replace(/^import .*$/gm,'').replace(/^export /gm,'')
+  const Host=vm.runInNewContext(ts.transpile(hostSrc+'\nFloatHost',{target:ts.ScriptTarget.ES2021}),
+    {setTimeout,clearTimeout,probe:{excludeFloatWindows:()=>0}})
+  async function through(mode='',op={type:'computer.click',x:1279,y:100}){
+    const t=await session()
+    await t.v.toggle(false);await t.frame();await t.ack();await t.sample()
+    const host=Host.current=new Host(),events=[]
+    host.visible=true
+    const layers=[1,2,3].map(id=>({
+      touchable:true,
+      getGlobalRect:()=>({left:3001,top:0,width:119,height:2080}),
+      getWindowProperties(){return {id,touchable:this.touchable}},
+      async setWindowTouchable(value){
+        events.push([id,value])
+        if(id===2 && !value && mode==='deny')throw Error('denied')
+        if(id===2 && !value && mode==='ignored')return
+        if(id===2 && value && mode==='restore')throw Error('restore failed')
+        this.touchable=value
+        if(id===1 && !value && mode==='hotkey')t.key=1
+        if(id===1 && !value && mode==='pause')t.controller.pauseVoice()
+        if(id===1 && !value && mode==='lock')t.locked=true
+      }
+    }))
+    ;[host.anchor,host.panel,host.popup]=layers
+    host.closed=()=>{host.visible=false}
+    if(mode!=='unfiltered')host.excludeFromCapture()
+    if(mode==='menu')host.notice.menu=true
+    if(mode==='nokey')t.key=-2
+    if(mode==='inputFailure')t.rc=-1007
+    t.controller.configureVoice((x,y)=>host.contains(x,y),()=>t.v.interrupted(),send=>
+      host.passPointer(async ready=>{
+        assert(layers.every(layer=>!layer.touchable))
+        if(mode==='uncertain')throw Error('unknown input state')
+        return send(ready)
+      }))
+    t.batch(op);await t.frame()
+    if(mode!=='restore')assert(layers.every(layer=>layer.touchable),mode)
+    else assert(!host.visible)
+    if(mode==='hotkey'){t.controller.watch();assert.equal(t.cancel,1)}
+    if(mode==='uncertain')assert(t.exit.includes('结果未确认') && t.cancel===1)
+    if(['uncertain','deny','ignored','menu','hotkey','pause','lock','nokey','unfiltered'].includes(mode)){
+      assert.equal(t.calls.length,0,mode)
+    }else assert.equal(t.calls.length,1,mode)
+    if(['menu','nokey','unfiltered','outside'].includes(mode))assert(!events.length)
+    if(!mode)assert.deepEqual(events,[[3,false],[2,false],[1,false],[1,true],[2,true],[3,true]])
+  }
+  await through()
+  await through('outside',click)
+  await through('',{type:'computer.drag',from:{x:1100,y:60},to:{x:1279,y:200}})
+  await through('',{type:'computer.scroll',x:1279,y:100,dy:120})
+  await through('',{type:'computer.move',x:1279,y:12})
+  for(const mode of ['deny','ignored','menu','hotkey','pause','lock','nokey','unfiltered','inputFailure','restore','uncertain'])await through(mode)
+  console.log('PASS one-action passthrough, layers restored, hotkey, pause, lock, refusal, menu and input failure')
   console.log('PASS voice from focused main, reactivation, overlay click/move/drag/scroll guards')
   console.log('PASS speak first for 12s, stale frame wait, fresh command only, protected display stops')
   console.log('PASS voice integration: mic gate, mute/unmute, interrupt race, explicit continue without mic, replacement, focus, overlay exclusion, stale audio and privacy')

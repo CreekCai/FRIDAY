@@ -579,7 +579,11 @@ export struct SkyPanel {
         else if(step!=='voiceAudio')this.speakStatus(msg)
       },(value:boolean)=>{if(id===this.epoch)this.onMic(value)},
       (msg:string)=>{if(id===this.epoch)this.disconnect(msg,0,true,msg.startsWith('云端已停止') || msg==='实时语音通道不可用')})
-    driver.configureVoice((x:number,y:number)=>this.overControls(x,y),()=>this.voice?.interrupted())
+    driver.configureVoice((x:number,y:number)=>this.overControls(x,y),()=>this.voice?.interrupted(),
+      (send:(ready:()=>boolean)=>Promise<number>):Promise<number>=>{
+        if(id!==this.epoch || this.barMode!=='float' || !this.visible)return Promise.resolve(-1014)
+        return this.bar.passPointer(send)
+      })
   }
   private map?:ScreenMap
   private driver?:DesktopControl

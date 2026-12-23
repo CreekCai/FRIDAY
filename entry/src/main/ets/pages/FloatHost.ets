@@ -329,13 +329,94 @@ export class FloatHost {
     await this.reposition(w)
     this.note('barNotice',show?'条内提示':'收回提示',0)
   }
+  private filtered:boolean=false
+  private passing:boolean=false
+
+  // Serialize with creation/removal of the separate reply window. No other
+  // pointer operation may borrow this interval, even during cancellation.
+  passPointer(send:(ready:()=>boolean)=>Promise<number>):Promise<number>{
+    if(!this.visible || this.passing || !this.filtered || this.notice.menu)return Promise.resolve(-1014)
+    const id=this.serial
+    const start=Date.now()
+    const action=this.layoutQueue.then(()=>this.passOnce(id,start,send))
+    this.layoutQueue=action.then(()=>{}).catch(()=>{})
+    return action
+  }
+  private async passOnce(id:number,start:number,send:(ready:()=>boolean)=>Promise<number>):Promise<number>{
+    const strip=this.panel
+    if(!strip || !this.enabled(id) || !this.visible || !this.filtered || this.notice.menu ||
+      Date.now()-start>150 || this.passing)return -1014
+    const popup=this.popup
+    const pin=this.anchor
+    const layers:window.Window[]=[]
+    if(popup)layers.push(popup)
+    layers.push(strip)
+    if(pin)layers.push(pin)
+    const changed:window.Window[]=[]
+    const current=():boolean=>this.enabled(id) && this.visible && this.panel===strip &&
+      this.popup===popup && this.anchor===pin && this.filtered && !this.notice.menu
+    const ready=():boolean=>{
+      if(!current() || Date.now()-start>250)return false
+      for(const layer of layers){
+        if(layer.getWindowProperties().touchable!==false)return false
+      }
+      return true
+    }
+    let rc=-1014
+    let restored=true
+    this.passing=true
+    // A stalled system call must not leave an unclickable pinned window.
+    const watchdog=setTimeout(()=>{
+      if(this.enabled(id) && this.panel===strip)this.closed()
+    },600)
+    try{
+      for(const layer of layers){
+        const rect=layer.getGlobalRect()
+        if(!current() || rect.width<=0 || rect.height<=0 || Date.now()-start>200)throw new Error('stale')
+        if(layer.getWindowProperties().touchable===false)continue
+        changed.push(layer)
+        await layer.setWindowTouchable(false)
+      }
+      if(ready()){
+        // Let the window manager apply the hit-test change before injecting.
+        await new Promise<void>((resolve)=>{setTimeout(()=>resolve(),16)})
+        if(ready()){
+          // If dispatch throws we cannot assume no input reached the target.
+          // Stop instead of retrying a gesture with an unknown outcome.
+          rc=-1016
+          rc=await send(ready)
+        }
+      }
+    }catch(error){
+      this.failed('浮窗穿透未确认',error as BusinessError)
+    }finally{
+      for(let i=changed.length-1;i>=0;i--){
+        const layer=changed[i]
+        try{
+          if(layer.getWindowProperties().touchable!==true)await layer.setWindowTouchable(true)
+          if(layer.getWindowProperties().touchable!==true)restored=false
+        }catch{
+          try{await layer.setWindowTouchable(true)
+            if(layer.getWindowProperties().touchable!==true)restored=false
+          }catch{restored=false}
+        }
+      }
+      clearTimeout(watchdog)
+      // Discard, rather than park, an anchor whose hit testing is uncertain.
+      if(!restored && this.enabled(id) && this.panel===strip)this.closed()
+      this.passing=false
+    }
+    return restored?rc:-1015
+  }
   excludeFromCapture():void {
+    this.filtered=false
     if(!this.panel)return
     try{
       const ids:number[]=[this.panel.getWindowProperties().id]
       if(this.anchor)ids.push(this.anchor.getWindowProperties().id)
       if(this.popup)ids.push(this.popup.getWindowProperties().id)
       const rc=probe.excludeFloatWindows(ids)
+      this.filtered=rc===0
       this.note('barFilter',rc===0?'系统已受理浮窗排除请求':'共享画面可能包含浮窗',rc)
     }catch(error){this.failed('排除浮窗失败',error as BusinessError)}
   }
@@ -640,6 +721,7 @@ export class FloatHost {
     }
   }
   private async discard():Promise<void>{
+    this.filtered=false
     const w=this.panel
     const pin=this.anchor
     this.anchor=undefined
@@ -662,7 +744,7 @@ export class FloatHost {
     if(ctx){
       if(pin && w){try{await w.destroyWindow()}catch{}}
       try{await (pin??w)?.setWindowTopmost(false)}catch{}
-      if(ctx===this.parked && pin){
+      if(ctx===this.parked && pin && !this.passing){
         try{pin.off('windowEvent')}catch{}
         try{await ctx.hideAbility();return}catch{}
       }
