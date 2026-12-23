@@ -368,7 +368,7 @@ export struct SpeechPanel {
         .fontSize(14).constraintSize({minHeight:20}).fontColor(this.error?errorColor:blue)
       Segments({title:'语音引擎',labels:['千问云端','鸿蒙离线'],selected:this.p.local?1:0,
         choose:(i:number)=>this.changeEngine(i===1)})
-      Text(this.p.local?'本机朗读无需联网，下载音色需联网。':'试听会发送固定短句，开启后会将朗读内容发送到阿里云，按账户计费。')
+      Text(this.p.local?'AI 合成语音 · 本机朗读无需联网，下载音色需联网。桌面操控仍需联网。':'AI 合成语音 · 试听发送固定短句，开启后将待朗读文字发送至所选地域的阿里云，可能跨境处理。试听和朗读均按账号计费。')
         .fontSize(13).lineHeight(20).fontColor(muted)
       if(this.p.local){this.localSettings()}else{this.cloudSettings()}
       Divider().color('#DFE6EF')

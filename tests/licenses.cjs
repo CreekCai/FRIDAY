@@ -27,3 +27,19 @@ assert.match(reader.paragraphs[0],/Copyright \(c\) 2026 Ivan Malison/)
 assert.match(reader.paragraphs[0],/THE SOFTWARE IS PROVIDED "AS IS"/)
 assert.match(source,/getBundleInfoForSelfSync/)
 console.log('PASS offline reader reconstructed all three licenses byte-for-byte, failure and retry, app version from bundle')
+
+const privacySource=source.slice(source.indexOf('export struct PrivacyPolicy'))
+const method=privacySource.slice(privacySource.indexOf('  aboutToAppear()'),privacySource.indexOf('  build()'))
+const policy=vm.runInNewContext(ts.transpile('class Privacy{'+method+'}\nnew Privacy()',{
+  target:ts.ScriptTarget.ES2022}),{util:{TextDecoder:{create:()=>({decodeToString:b=>new TextDecoder().decode(b)})}}})
+policy.getUIContext=reader.getUIContext
+missing=true
+policy.aboutToAppear()
+assert.match(policy.sections[0],/无法读取隐私政策/)
+missing=false
+policy.aboutToAppear()
+assert.equal(policy.sections.join('\n\n'),fs.readFileSync(path.join(dir,'privacy.txt'),'utf8').trim())
+for(const topic of ['OpenAI','AI 合成语音','阿里云','跨境','清除密钥','托盘退出','日志','未确认']){
+  assert(policy.sections.some(section=>section.includes(topic)),topic)
+}
+console.log('PASS offline privacy policy, missing file warning and retry')

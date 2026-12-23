@@ -52,3 +52,13 @@ B495047BD93A9B06913511076F504DABA17D5BBEB3E0650F3BB53A4220329C57  Lucide-LICENSE
 - 国内站[百炼服务协议](https://terms.alicdn.com/legal-agreement/terms/common_platform_service/20230728213935489/20230728213935489.html)第 4.3、4.6、6.2、7.2 条涉及对外服务、必要的内容标识、转售限制、数据授权与品牌展示。公开分发前需确认名称、标识、语音素材及应用场景的授权，按实际情况核对所需备案和证明。[官方常见问题](https://help.aliyun.com/zh/model-studio/faq-about-alibaba-cloud-model-studio)提供应用上架合作协议申请说明。
 - 国际站按[相应协议](https://www.alibabacloud.com/help/en/model-studio/related-agreements)与[产品条款第 4.48 节](https://www.alibabacloud.com/help/en/legal/latest/alibaba-cloud-international-website-product-terms-of-service-v-3-8-0)核对，含必要授权、数据责任、不得擅自转售及附加许可。协议取决于签约主体及账户，不可只凭服务器地域判断。
 - 这些核对未涉及真实账号、付费请求、申请合作协议或取得书面授权。发布时需按目标市场和届时生效的协议重新核实。
+
+## 公开源码与分发安装包前的核对事项
+
+以下为当前试用实现的风险说明，不代表已经取得服务商授权。仅发布源码、提供可下载的应用和运营面向公众的在线服务有不同影响。
+
+- **源码与接口**。保留 MIT、Lucide 和 LLVM 原始声明。Freefall 在[协议说明](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)中将相应服务描述为没有公开文档。[开源应用使用 ChatGPT 套餐](https://developers.openai.com/siwc/token-sharing-open-source)面向符合条件的 Responses API 请求，并有独立的注册和授权流程。尚无依据将其延伸到现有 Skydive 会话、用量查询或沿用的客户端标识。发布前应取得适用的确认或改用获准的接入方式。请勿将本项目宣传成官方合作产品。
+- **安装包和工具链**。安装包应保留随附的第三方许可。请核对构建工具的获取渠道与使用协议，不要把整个 SDK、签名证书、密钥或私有配置打进源码或下载包。未签名仅表示没有应用签名，仍可能涉及软件分发。
+- **账号、语音和数据**。请结合实际部署地区、受众、签约主体、数据接收方与保存期限核实授权。当前版本通过[离线隐私政策](../entry/src/main/resources/rawfile/privacy.txt)说明用途和清除方式。界面提示不能替代适用的单独同意、跨境处理手续或服务商许可。公开前应提供有效的隐私联系渠道，并验证撤回、删除和投诉流程。
+- **生成内容**。试听、朗读和 AI 回复带有提示。对外提供服务或传播内容时，应结合场景核对[生成式人工智能服务管理暂行办法](https://www.cac.gov.cn/2023-07/13/c_1690898327029107.htm)和[人工智能生成合成内容标识办法](https://www.cac.gov.cn/2025-03/14/c_1743654684782215.htm)的适用范围，以及音频、界面、导出文件的显式和隐式标识要求。不能仅凭界面提示认定全部合规。
+- **仓库可见性**。转为公开前重新审计所有分支、历史、标签、工作流、日志和产物。GitHub 会公开 [Actions 历史和日志](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)，登录且有读取权限的人可以[下载未过期的产物](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)。仅隐藏 Release 不能限制这些下载。

@@ -260,7 +260,7 @@ export class SpeechOutput {
     this.currentStart=Date.now()
     this.running=true
     const english=this.offline && this.prefs.localVoice==='8'
-    const item:Sentence={text:english?'Hello, this is Friday. Voice test complete.':'你好，我是 Friday。语音测试完成。',at:this.currentStart,final:true}
+    const item:Sentence={text:english?'This is an AI-generated voice sample from Friday.':'你好，我是 Friday。这是 AI 合成语音试听。',at:this.currentStart,final:true}
     this.log('ttsReceived',item.at)
     this.log('ttsQueued',item.at)
     try{

@@ -123,8 +123,13 @@ struct VoiceBar {
   shareHandle(){
     Row({space:5}){
         Circle().width(6).height(6).fill(this.available()?'#FFA862':'#A6B2C3')
-        Text(this.available()?'共享中':this.pending()?'准备中':'已停止').fontSize(12)
-          .fontColor(WHITE).maxLines(1)
+        Column({space:1}){
+          Text(this.available()?'共享中':this.pending()?'准备中':'已停止').fontSize(12)
+            .fontColor(WHITE).maxLines(1)
+          if(this.view.speaker==='playing'){
+            Text('AI合成').fontSize(12).fontWeight(FontWeight.Medium).fontColor(MINT).maxLines(1)
+          }
+        }
     }.width(61).height(44).justifyContent(FlexAlign.Center)
       .accessibilityGroup(true).accessibilityText(this.view.status+'，拖动浮窗')
       .onTouch((e:TouchEvent)=>{if(e.type===TouchType.Down)this.owner?.move()})
@@ -161,7 +166,7 @@ struct VoiceBar {
       Image(this.view.speaker==='muted'?$r('app.media.ff_silent'):$r('app.media.ff_speaker'))
         .width(18).height(18).fillColor(this.view.speaker==='playing'?INK:WHITE)
     }.width(31).height(31).padding(0).backgroundColor(this.view.speaker==='playing'?MINT:Color.Transparent)
-      .accessibilityText(this.view.speaker==='muted'?'恢复朗读':this.view.speaker==='playing'?'正在朗读，点击静音':'本次操控静音朗读')
+      .accessibilityText(this.view.speaker==='muted'?'恢复朗读':this.view.speaker==='playing'?'AI 合成语音播放中，点击静音':'本次操控静音朗读')
       .onClick(()=>this.act('speaker'))
   }
   @Builder

@@ -1,5 +1,5 @@
 import { BackButton } from './BackButton'
-import { About, Licenses } from './About'
+import { About, Licenses, PrivacyPolicy } from './About'
 import { Segments, SubmitButton } from './ActionControls'
 import { ScreenLease, NEED, HELD, INPUT_NEEDED } from './ScreenLease'
 import { desk, keys } from '../Desktop'
@@ -164,13 +164,13 @@ export struct SkyPanel {
     if(this.speakerNotice && !this.held && !this.recovering && this.feedbackKind!=='safety')return this.speakerNotice
     if(this.usageBanner && !this.recovering && !this.held && !this.waitingFor && this.feedbackKind!=='safety')return this.usageBanner
     if(!this.feedback || this.held || this.exporting || (this.waitingFor && this.feedbackKind!=='safety'))return ''
-    return 'Skydive · '+this.feedback.trim()
+    return 'Skydive · AI 生成 · '+this.feedback.trim()
   }
   private summary():string{
-    if(this.finishingSpeech)return '操控已结束，正在朗读 · 点停止可打断'
+    if(this.finishingSpeech)return '操控已结束 · AI 合成语音播放中 · 点停止可打断'
     if(this.recovering)return '连接恢复中'
     if(this.speakerNotice && !this.held)return this.speakerNotice
-    if(this.speaker==='playing')return '正在朗读 · 点麦克风打断并说新任务'
+    if(this.speaker==='playing')return 'AI 合成语音播放中 · 点麦克风打断并说新任务'
     const status=this.waitingFor && !this.held && this.running?(this.isMuted?'静音':this.voice?.confirmed()?'正在听':'语音中')+' · '+this.waitingFor:this.voiceNote
     const stage=this.published && this.running && !this.held && !this.waitingFor?' · '+this.videoState:''
     return status+stage+(this.audioWarning?' · '+this.audioWarning:'')
@@ -620,6 +620,7 @@ export struct SkyPanel {
     'blocked':'云端安全检查中止了任务','frame':'共享画面解码失败'
   }
   @State private launchWarning:string=''
+  private beforePrivacy:string='home'
   @State private pane:string='home'
   @State private notice:string=''
   @State private usageBanner:string=''
@@ -1131,7 +1132,8 @@ export struct SkyPanel {
   }
   private go(next:string):void{
     if(this.busy || this.launching || this.exporting || this.parking || this.login==='pending')return
-    if(!['home','account','settings','speech','reply','about','licenses'].includes(next))return
+    if(!['home','account','settings','speech','reply','about','licenses','privacy'].includes(next))return
+    if(next==='privacy' && this.pane!=='privacy')this.beforePrivacy=this.pane
     this.launchWarning=''
     if(next!=='home' && this.barMode)this.releaseBar()
     this.pane=next
@@ -1151,9 +1153,13 @@ export struct SkyPanel {
     Row({space:16}){
       if(this.pane==='home'){
         this.emblem()
+        if(!this.busy && !this.launching && !this.finishingSpeech && !this.parking && !this.exporting){
+          Button('隐私政策').fontSize(14).fontColor(green).backgroundColor(Color.Transparent)
+            .onClick(()=>this.go('privacy'))
+        }
       }else{
         BackButton({available:!this.busy && this.login!=='pending' && !this.launching && !this.exporting,
-          goBack:()=>this.go(this.pane==='licenses'?'about':this.pane==='speech' || this.pane==='about'?'settings':'home')})
+          goBack:()=>this.go(this.pane==='privacy'?this.beforePrivacy:this.pane==='licenses'?'about':this.pane==='speech' || this.pane==='about'?'settings':'home')})
       }
       Blank()
       if(this.busy || this.launching || this.finishingSpeech){
@@ -1239,7 +1245,7 @@ export struct SkyPanel {
       }else if(this.shortcutEnabled){
         Text(this.shortcut+'  开始 / 断开').fontSize(13).fontColor(muted).margin({top:this.shortView?15:22})
       }
-      Text('连接后自动开麦并向 OpenAI 共享整屏和语音'+(this.voiceClipboard?' · 输入可能覆盖剪贴板':'')+'\n后台就绪时，小艺或桌面图标打开 FRIDAY 可能直接开始操控。')
+      Text('连接后自动开麦，整屏和语音将发送至 OpenAI，可能跨境处理'+(this.voiceClipboard?' · 输入可能覆盖剪贴板':'')+'\n后台就绪时，小艺或桌面图标可能直接开始操控。请全程监督 AI 操作。')
         .fontColor(muted).fontSize(13).lineHeight(20).textAlign(TextAlign.Center)
         .padding({left:16,right:16}).margin({top:this.shortView?18:32})
       Row({space:12}){
@@ -1260,7 +1266,7 @@ export struct SkyPanel {
   @Builder
   responseText(){
     Column({space:7}){
-      Text('Skydive').fontColor(green).fontSize(13).fontWeight(FontWeight.Medium)
+      Text('Skydive · AI 生成').fontColor(green).fontSize(13).fontWeight(FontWeight.Medium)
       Text(this.feedback).fontSize(16).lineHeight(25).fontColor(ink).width('100%')
     }.alignItems(HorizontalAlign.Start).width('100%').padding({top:15,bottom:16,left:20,right:20})
       .borderRadius(18).backgroundColor('#F3F7FE').constraintSize({maxWidth:560})
@@ -1397,6 +1403,11 @@ export struct SkyPanel {
       Text(this.login==='in'?'ChatGPT 已登录':this.login==='pending'?'连接 ChatGPT':'登录 ChatGPT')
         .fontSize(26).fontColor(ink).fontWeight(FontWeight.Bold)
       if(this.notice){Text(this.notice).fontColor(red).fontSize(15).lineHeight(24)}
+      if(this.login!=='pending'){
+        Text('FRIDAY 使用非官方 Skydive 接口，接入授权尚未确认。请仅使用服务支持地区的本人账号。连接会消耗额度，服务或账号可能受限。')
+          .fontColor(muted).fontSize(14).lineHeight(22).textAlign(TextAlign.Center)
+        Button('隐私政策与服务说明').fontColor(green).backgroundColor(soft).onClick(()=>this.go('privacy'))
+      }
       if(this.login==='out' || (this.login==='pending' && !this.code)){
         SubmitButton({label:'使用 ChatGPT 登录',heightVp:48,busy:this.login==='pending',
           run:()=>this.signIn(),cancel:()=>this.signOut()})
@@ -1423,7 +1434,7 @@ export struct SkyPanel {
         }
       }else{
         UsageCard({client:this.client})
-        Text('登录用于连接 Skydive 和查询用量。每次控制桌面仍需你主动开启。')
+        Text('登录用于连接 Skydive 和查询用量。后台就绪后，小艺或桌面图标可能直接启动共享和收音。')
           .fontColor(muted).textAlign(TextAlign.Center).lineHeight(24)
         Button('退出登录').fontColor(red).backgroundColor('#FFF0F0').height(44).onClick(()=>this.signOut())
       }
@@ -1440,7 +1451,8 @@ export struct SkyPanel {
           Column(){
             if(this.pane==='account'){this.account()}
             else if(this.pane==='settings'){this.settings()}
-            else if(this.pane==='about'){About({openLicenses:()=>this.go('licenses')})}
+            else if(this.pane==='about'){About({openLicenses:()=>this.go('licenses'),openPrivacy:()=>this.go('privacy')})}
+            else if(this.pane==='privacy'){PrivacyPolicy()}
             else if(this.pane==='licenses'){Licenses()}
             else if(this.pane==='speech'){SpeechPanel({output:this.output})}
             else if(this.pane==='reply'){this.responseText()}

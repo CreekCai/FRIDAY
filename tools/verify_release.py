@@ -50,6 +50,8 @@ def inspect(hap):
             check(sha(data)==digest and data==(ROOT/'licenses'/name).read_bytes()==(ROOT/'entry/src/main'/loc).read_bytes(),name)
             print('PASS',name,len(data),digest)
         check(z.read('resources/rawfile/cloud.html')==(ROOT/'entry/src/main/resources/rawfile/cloud.html').read_bytes(),'ArkWeb source')
+        policy = 'resources/rawfile/privacy.txt'
+        check(z.read(policy)==(ROOT/'entry/src/main'/policy).read_bytes(),'offline privacy notice')
         # Static content and test-fixture checks complement, but cannot replace, a device audit.
         for name in z.namelist():
             check(not re.search(r'(?i)(compat\.html|\.p12$|\.p7b$|\.log$|\.key$|\.map$|\.cer$|/tests/|/launcher/)',name),name)

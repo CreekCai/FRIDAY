@@ -14,6 +14,7 @@ export struct About {
   @State private version:string='FRIDAY'
   @State private buildInfo:string=''
   @State private warning:string=''
+  openPrivacy:()=>void=()=>{}
   openLicenses:()=>void=()=>{}
   aboutToAppear():void{
     try{
@@ -41,9 +42,13 @@ export struct About {
         }.padding(12)
       }.backgroundColor(soft).borderRadius(14).width('100%')
         .accessibilityText('在 GitHub 打开 FRIDAY 私有源码仓库').onClick(()=>this.project(sourceUrl))
+      Text('独立开发的非官方客户端，未获相关服务商背书。Skydive 接入及公开分发授权尚未确认。')
+        .fontSize(14).lineHeight(22).fontColor(muted).textAlign(TextAlign.Center)
+      Button('隐私政策与服务说明').fontColor(blue).backgroundColor(soft).onClick(()=>this.openPrivacy())
       Text('开源项目与许可证').fontSize(17).fontWeight(FontWeight.Medium).fontColor(ink).margin({top:12})
       Text('FRIDAY 基于开源项目 Freefall 的技术实现，针对 HarmonyOS 进行了适配与开发。')
         .fontSize(15).fontColor(ink).textAlign(TextAlign.Center)
+      Text('FRIDAY © 2026 CreekCai · MIT License').fontSize(14).fontColor(muted)
       Text('Freefall © 2026 Ivan Malison · MIT License').fontSize(14).fontColor(muted)
       Flex({wrap:FlexWrap.Wrap,justifyContent:FlexAlign.Center}){
         Button('原项目 Freefall').fontSize(14).fontColor(blue).backgroundColor(Color.Transparent).onClick(()=>this.project(upstream))
@@ -90,5 +95,33 @@ export struct Licenses {
         Text(part).width('100%').fontSize(15).fontColor(ink).copyOption(CopyOptions.InApp)
       },(part:string,i:number)=>this.selected+'-'+i+'-'+part.length)
     }.width('100%').constraintSize({maxWidth:720}).alignItems(HorizontalAlign.Start).padding({top:12,bottom:32})
+  }
+}
+
+@Component
+export struct PrivacyPolicy {
+  @State private sections:string[]=[]
+  aboutToAppear():void{
+    try{
+      const manager=this.getUIContext().getHostContext()!.resourceManager
+      const data=manager.getRawFileContentSync('privacy.txt')
+      this.sections=util.TextDecoder.create('utf-8').decodeToString(data).trim().split('\n\n')
+    }catch{
+      this.sections=['无法读取隐私政策，请返回并重试。请先不要登录、开始操控或开启云端朗读。']
+    }
+  }
+  build(){
+    Column({space:18}){
+      Text('隐私政策与服务说明').fontSize(24).fontWeight(FontWeight.Bold).fontColor(ink)
+      ForEach(this.sections,(part:string)=>{
+        Column({space:6}){
+          Text(part.split('\n')[0]).fontSize(16).fontColor(ink).fontWeight(FontWeight.Medium)
+          if(part.includes('\n')){
+            Text(part.slice(part.indexOf('\n')+1)).fontSize(15).lineHeight(24)
+              .fontColor(muted).copyOption(CopyOptions.LocalDevice).width('100%')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      })
+    }.width('100%').constraintSize({maxWidth:620}).padding({top:20,bottom:32})
   }
 }
