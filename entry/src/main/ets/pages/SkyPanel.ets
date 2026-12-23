@@ -164,13 +164,13 @@ export struct SkyPanel {
     if(this.speakerNotice && !this.held && !this.recovering && this.feedbackKind!=='safety')return this.speakerNotice
     if(this.usageBanner && !this.recovering && !this.held && !this.waitingFor && this.feedbackKind!=='safety')return this.usageBanner
     if(!this.feedback || this.held || this.exporting || (this.waitingFor && this.feedbackKind!=='safety'))return ''
-    return 'Skydive · AI 生成 · '+this.feedback.trim()
+    return 'Skydive · '+this.feedback.trim()
   }
   private summary():string{
-    if(this.finishingSpeech)return '操控已结束 · AI 合成语音播放中 · 点停止可打断'
+    if(this.finishingSpeech)return '操控已结束，正在朗读 · 点停止可打断'
     if(this.recovering)return '连接恢复中'
     if(this.speakerNotice && !this.held)return this.speakerNotice
-    if(this.speaker==='playing')return 'AI 合成语音播放中 · 点麦克风打断并说新任务'
+    if(this.speaker==='playing')return '正在朗读 · 点麦克风打断并说新任务'
     const status=this.waitingFor && !this.held && this.running?(this.isMuted?'静音':this.voice?.confirmed()?'正在听':'语音中')+' · '+this.waitingFor:this.voiceNote
     const stage=this.published && this.running && !this.held && !this.waitingFor?' · '+this.videoState:''
     return status+stage+(this.audioWarning?' · '+this.audioWarning:'')
@@ -1266,7 +1266,7 @@ export struct SkyPanel {
   @Builder
   responseText(){
     Column({space:7}){
-      Text('Skydive · AI 生成').fontColor(green).fontSize(13).fontWeight(FontWeight.Medium)
+      Text('Skydive').fontColor(green).fontSize(13).fontWeight(FontWeight.Medium)
       Text(this.feedback).fontSize(16).lineHeight(25).fontColor(ink).width('100%')
     }.alignItems(HorizontalAlign.Start).width('100%').padding({top:15,bottom:16,left:20,right:20})
       .borderRadius(18).backgroundColor('#F3F7FE').constraintSize({maxWidth:560})

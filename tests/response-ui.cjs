@@ -96,16 +96,16 @@ async function main(){
     return JSON.stringify(JSON.stringify(current))
   }}
   await panel.readFeedback(3)
-  assert.equal(panel.bubble(),'Skydive · AI 生成 · 正在打开计算器')
+  assert.equal(panel.bubble(),'Skydive · 正在打开计算器')
   current={...current,revision:2,reply:'计算结果 42\n已完成 <b>42</b>'}
   await panel.readFeedback(3)
-  assert.equal(panel.bubble(),'Skydive · AI 生成 · 计算结果 42\n已完成 <b>42</b>')
+  assert.equal(panel.bubble(),'Skydive · 计算结果 42\n已完成 <b>42</b>')
   assert.equal(panel.feedback,current.reply)
   bar.view={mic:true,status:'正在听 · 画面发送中',feedback:panel.bubble()}
   assert(bar.statusVisible())
   current={...current,revision:3,safety:'操作被阻止，测试原因'}
   await panel.readFeedback(3)
-  assert.equal(panel.bubble(),'Skydive · AI 生成 · 操作被阻止，测试原因')
+  assert.equal(panel.bubble(),'Skydive · 操作被阻止，测试原因')
   current={...current,revision:2,reply:'迟到'}
   await panel.readFeedback(3)
   assert.equal(updates,3)
