@@ -346,6 +346,62 @@ async function main(){
   assert(logs.some(a=>a[0]==='ttsCancel')&&logs.some(a=>a[0]==='ttsFirst'))
   console.log('PASS immediate capture shutdown, drain before dismissal, explicit stop during drain')
 
+  // Feed real cumulative snapshots into the panel while the renderer is held.
+  const panelCode=sky.slice(sky.indexOf('  private prepareOutput('),sky.indexOf('  @State private effort'))+
+    sky.slice(sky.indexOf('  private clearFeedback('),sky.indexOf('  private summary('))
+  const panel=run('class Panel{'+panelCode+'}\nnew Panel()',env)
+  const output=new SpeechOutput()
+  let snapshot,revision=0
+  const frames=[]
+  Object.assign(panel,{output,epoch:8,visible:true,feedbackRevision:-1,feedbackGeneration:0,
+    driver:{voiceActive:()=>true,voiceTurn:()=>1},mainCtx:noop,onLog:noop,
+    js:async()=>JSON.stringify(snapshot),syncBar:()=>frames.push(panel.bubble())})
+  panel.prepareOutput()
+  Object.assign(output.prefs,{enabled:true,local:true,finalOnly:false,protectLocal:true})
+  output.prefs.verified=output.prefs.profile()
+  const show=async(reply,speech=[],safety='')=>{
+    snapshot={revision:++revision,reply,speech,label:'',safety}
+    await panel.readFeedback(8)
+    return panel.bubble()
+  }
+  output.local.hold=true
+  const first='第一句。',second='第二句。',third='第三句。'
+  const both=first+'\n'+second
+  await show(first,[line(first,false)])
+  await wait()
+  assert(output.playing)
+  assert.equal(await show(both,[line(second,false)]),'Skydive · '+both)
+  output.local.hold=true
+  unblock();await wait()
+  assert.equal(frames.at(-1),'Skydive · '+second)
+  assert(output.playing)
+  unblock();await output.whenIdle()
+  assert.equal(frames.at(-1),'')
+  assert.equal(panel.feedback,both)
+  assert.equal(await show(both+'\n'+third,[line(third)]),'Skydive · '+third)
+  await output.whenIdle()
+  assert.equal(panel.bubble(),'')
+  assert.equal(await show(both+'\n'+third,[],'请确认操作'),'Skydive · 请确认操作')
+  assert.equal(await show(both+'\n'+third),'')
+  output.local.hold=true
+  assert.equal(await show(first+second,[line(first+second,true,2)]),'Skydive · '+first+second)
+  await wait()
+  output.suspend();unblock();await wait()
+  assert.equal(panel.bubble(),'Skydive · '+first+second)
+  output.prefs.finalOnly=true
+  await show(both,[line(first,false,3),line(second,true,3)])
+  await output.whenIdle()
+  assert.equal(panel.bubble(),'Skydive · '+first)
+  const hidden='需要查看的原文 12345。'
+  await show(hidden,[{...line('',true,4),original:hidden,notice:true}])
+  await output.whenIdle()
+  assert.equal(panel.bubble(),'Skydive · '+hidden)
+  failNext=true
+  await show(third,[line(third,true,5)])
+  await output.whenIdle()
+  assert.equal(output.unread(third),third)
+  output.close()
+  console.log('PASS floating reply: playback completion, cumulative updates, safety, interruption, new task, text-only and failure')
   assert(sky.indexOf('ff_account')<sky.indexOf('ff_speaker'))
   assert(sky.indexOf('this.output.startSession(')<sky.indexOf('this.client.spokenSummaries='))
   console.log('PASS delayed progress, long queue, settings reload without restart, menu order')

@@ -14,6 +14,7 @@ export interface SpeechLine {
   text:string
 }
 interface Sentence {
+  substitute?:boolean
   privateText?:boolean
   task?:number
   text:string
@@ -74,6 +75,26 @@ export class SpeechOutput {
   private warningTimer:number=-1
   private queue:Sentence[]=[]
   private sent:Set<string>=new Set()
+  // sent includes cancelled and muted sentences. Only successful playback
+  // should remove a sentence from a cumulative on-screen reply.
+  private played:Set<string>=new Set()
+  completed:()=>void=()=>{}
+  unread(reply:string):string{
+    if(!this.played.size)return reply
+    const visible:string[]=[]
+    for(const line of reply.split('\n')){
+      let start=0
+      let rest=''
+      for(const phrase of parts(line,true)){
+        if(!phrase)continue
+        const end=line.indexOf(phrase,start)+phrase.length
+        if(!this.played.has(phrase))rest+=line.slice(start,end)
+        start=end
+      }
+      if(rest.trim())visible.push(rest.trim())
+    }
+    return visible.join('\n')
+  }
   private running:boolean=false
   private previewing:boolean=false
   private result:boolean=false
@@ -136,6 +157,7 @@ export class SpeechOutput {
     this.task=0
     this.turn=0
     this.sent.clear()
+    this.played.clear()
     this.warning=''
     this.changed()
   }
@@ -290,6 +312,7 @@ export class SpeechOutput {
       if(e.task>this.task){
         this.task=e.task
         this.sent.clear()
+        this.played.clear()
         this.result=false
       }
       const original=typeof e.original==='string'?e.original:''
@@ -311,7 +334,7 @@ export class SpeechOutput {
         if(this.muted){this.sent.add(normalized);continue}
         if(this.queue.some((p:Sentence)=>p.task===e.task && identity(p.text)===normalized) ||
           incoming.some((p:Sentence)=>identity(p.text)===normalized))continue
-        incoming.push({task:e.task,privateText:privateText && !protect,text:phrase,at:e.at,final:e.final})
+        incoming.push({task:e.task,substitute:privateText && protect,privateText:privateText && !protect,text:phrase,at:e.at,final:e.final})
       }
       if(!incoming.length)continue
       // A final reply must wait behind every accepted progress sentence.
@@ -337,6 +360,10 @@ export class SpeechOutput {
       try{
         await this.synthesize(item,gen)
         if(gen!==this.generation)return
+        if(item.task===this.task && !item.substitute){
+          this.played.add(item.text)
+          this.completed()
+        }
         this.log('ttsDone',item.at)
         this.cold=false
       }catch(e){

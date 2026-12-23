@@ -55,6 +55,7 @@ export struct SkyPanel {
   @Prop audioWarning:string=''
   @State private waitingFor:string=''
   @State private feedback:string=''
+  private floatingReply:string=''
   private feedbackKind:string=''
   private feedbackRevision:number=-1
   private feedbackGeneration:number=0
@@ -70,6 +71,12 @@ export struct SkyPanel {
     if(!this.output.prefs.load(this.mainCtx()))this.speakerNotice='未能读取语音设置，本次关闭朗读'
     this.output.metric=(step:string,code:number,ms:number)=>this.onLog(step,'',code,ms)
     this.output.echo=(active:boolean)=>this.voice?.suppressForPlayback(active)
+    this.output.completed=()=>{
+      if(this.feedbackKind==='reply'){
+        this.floatingReply=this.output.unread(this.feedback)
+        this.syncBar()
+      }
+    }
     this.output.changed=()=>{
       if(!this.visible)return
       this.speakerNotice=this.output.warning
@@ -112,6 +119,7 @@ export struct SkyPanel {
     this.output?.interrupt()
     this.feedbackGeneration++
     this.feedback=''
+    this.floatingReply=''
     this.feedbackKind=''
   }
   // Never pass a received string to diagnostics, a URL or an executable script.
@@ -145,6 +153,9 @@ export struct SkyPanel {
       const kind=item.safety?'safety':item.reply?'reply':item.label?'label':''
       this.feedbackKind=kind
       this.feedback=(item.safety||item.reply||item.label).trim().slice(-6000)
+      // Keep the full main-window reply, but never reintroduce audio that
+      // finished before this cumulative snapshot arrived.
+      this.floatingReply=kind==='reply'?(this.output?.unread(this.feedback)??this.feedback):''
       if(kind)this.onLog('cloudFeedback',kind==='safety'?'收到安全状态':kind==='reply'?'收到文字回复':'收到操作进度',0)
       this.syncBar()
     }catch{
@@ -164,7 +175,8 @@ export struct SkyPanel {
     if(this.speakerNotice && !this.held && !this.recovering && this.feedbackKind!=='safety')return this.speakerNotice
     if(this.usageBanner && !this.recovering && !this.held && !this.waitingFor && this.feedbackKind!=='safety')return this.usageBanner
     if(!this.feedback || this.held || this.exporting || (this.waitingFor && this.feedbackKind!=='safety'))return ''
-    return 'Skydive · '+this.feedback.trim()
+    const text=this.feedbackKind==='reply'?this.floatingReply:this.feedback.trim()
+    return text?'Skydive · '+text:''
   }
   private summary():string{
     if(this.finishingSpeech)return '操控已结束，正在朗读 · 点停止可打断'
