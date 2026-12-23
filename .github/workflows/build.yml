@@ -11,6 +11,8 @@ permissions:
 jobs:
   build:
     if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
     runs-on: windows-2022
     timeout-minutes: 45
     defaults:
@@ -22,6 +24,9 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Record compiled commit
+        id: source
+        run: '"commit=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT'
       - name: Install HarmonyOS 6.1.1 tools (API 24)
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'hmos.zip'
@@ -48,3 +53,42 @@ jobs:
             dist/SHA256.txt
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: FRIDAY-unsigned-${{ github.run_number }}
+          path: dist
+      - name: Verify tag and publish HAP with checksum
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          BUILD_COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem -LiteralPath dist -File -Filter '*.hap')
+          if ($files.Count -ne 1 -or $files[0].Name -notmatch '^FRIDAY-[0-9A-Za-z._+-]+-[0-9]+-unsigned\.hap$') {
+            throw 'Expected exactly one unsigned FRIDAY HAP'
+          }
+          $hap = $files[0]
+          $sum = Join-Path $hap.DirectoryName 'SHA256.txt'
+          $expected = "$((Get-FileHash -LiteralPath $hap.FullName -Algorithm SHA256).Hash)  $($hap.Name)"
+          if ((Get-Content -LiteralPath $sum -Raw).TrimEnd() -cne $expected) { throw 'Checksum mismatch' }
+          # Portable checksum file, including for sha256sum on Linux.
+          [IO.File]::WriteAllText($sum, $expected + [char]10, [Text.Encoding]::ASCII)
+          $ref = [Uri]::EscapeDataString("refs/tags/$env:RELEASE_TAG")
+          $actual = gh api "repos/$env:GH_REPO/commits/$ref" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $env:BUILD_COMMIT) { throw 'Tag changed after checkout' }
+          $notes = "适用于鸿蒙电脑。请下载 $($hap.Name) 和 SHA256.txt，校验后使用自己的有效证书与匹配的 Profile 签名。未签名包不能直接安装。"
+          $notes += [char]10 + [char]10 + "FRIDAY 是非官方客户端，Skydive 接入与分发授权尚未确认。操控时会向 OpenAI 发送整屏画面和语音。请先阅读[使用说明](https://github.com/$env:GH_REPO/blob/$actual/README.md)和[隐私政策](https://github.com/$env:GH_REPO/blob/$actual/entry/src/main/resources/rawfile/privacy.txt)。"
+          gh release create "$env:RELEASE_TAG" $hap.FullName $sum --verify-tag --title "FRIDAY $env:RELEASE_TAG" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'Release creation failed' }
