@@ -1,7 +1,5 @@
 # FRIDAY · 鸿蒙电脑语音助手
 
-对电脑说一句「打开计算器，计算二十七加十五」，FRIDAY 会把你的语音和当前桌面交给 OpenAI 的 Skydive 服务，让它看着屏幕完成点击、输入等操作。你可以在浮窗里打断它、补充要求，也可以让它把结果读出来。
-
 **1.0 候选版** · 目标设备为 HUAWEI MateBook Pro S，目标系统为 HarmonyOS 7.0。当前仍待签名和真机验收。FRIDAY 是独立项目，第三方服务接入和安装包公开分发许可仍待确认。
 
 **使用前请阅读[隐私政策与服务说明](entry/src/main/resources/rawfile/privacy.txt)和[接入与分发限制](licenses/THIRD-PARTY.md)。** 首页、登录页和「设置 → 关于 FRIDAY」均可离线查看隐私政策。
