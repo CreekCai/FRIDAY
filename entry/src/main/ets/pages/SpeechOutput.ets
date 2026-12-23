@@ -59,6 +59,10 @@ function parts(text:string,flush:boolean):string[] {
 export class SpeechOutput {
   prefs:SpeechPreferences=new SpeechPreferences()
   playing:boolean=false
+  // A drained reply stays collapsed across status ticks and late label updates.
+  // Do not reset this when close() releases the final playback session.
+  private drained:boolean=false
+  replyFinished():boolean{return this.drained}
   muted:boolean=false
   warning:string=''
   changed:()=>void=()=>{}
@@ -78,11 +82,15 @@ export class SpeechOutput {
   // sent includes cancelled and muted sentences. Only successful playback
   // should remove a sentence from a cumulative on-screen reply.
   private played:Set<string>=new Set()
+  // The screen snapshot also contains progress that final-only users never
+  // hear. Track the result separately as soon as its tagged event arrives.
+  private finalReply:string=''
   completed:()=>void=()=>{}
   unread(reply:string):string{
-    if(!this.played.size)return reply
+    const display=this.prefs.finalOnly && this.finalReply?this.finalReply:reply
+    if(!this.played.size)return display
     const visible:string[]=[]
-    for(const line of reply.split('\n')){
+    for(const line of display.split('\n')){
       let start=0
       let rest=''
       for(const phrase of parts(line,true)){
@@ -158,6 +166,7 @@ export class SpeechOutput {
     this.turn=0
     this.sent.clear()
     this.played.clear()
+    this.finalReply=''
     this.warning=''
     this.changed()
   }
@@ -171,6 +180,7 @@ export class SpeechOutput {
   }
   startSession(ctx:common.UIAbilityContext):boolean {
     this.close()
+    this.drained=false
     return this.prefs.load(ctx)
   }
   toggleMute():void {
@@ -210,6 +220,7 @@ export class SpeechOutput {
     this.interrupt()
     this.session=id
     this.turn=turn
+    this.drained=false
     this.latest=0
     this.result=false
     this.since=0
@@ -311,13 +322,22 @@ export class SpeechOutput {
       this.latest=e.seq
       if(e.task>this.task){
         this.task=e.task
+        this.drained=false
         this.sent.clear()
         this.played.clear()
+        this.finalReply=''
         this.result=false
       }
       const original=typeof e.original==='string'?e.original:''
       const raw=original || e.text
       if(e.at<this.since || raw.length>2500 || this.result && !e.final)continue
+      if(this.prefs.finalOnly && e.final && !e.notice && raw.trim()){
+        const next=raw.trim()
+        if(!this.finalReply || next.startsWith(this.finalReply))this.finalReply=next
+        else if(!this.finalReply.endsWith('\n'+next) && this.finalReply!==next){
+          this.finalReply=(this.finalReply+'\n'+next).slice(-6000)
+        }
+      }
       const privateText=!!original || !readable(raw)
       const protect=this.prefs.protectedText(this.offline)
       const message=privateText && protect?(e.notice?'另有内容，请在屏幕上查看。':''):raw
@@ -338,6 +358,7 @@ export class SpeechOutput {
       }
       if(!incoming.length)continue
       // A final reply must wait behind every accepted progress sentence.
+      this.drained=false
       this.queue.push(...incoming)
       this.log('ttsQueued',e.at)
     }
@@ -360,8 +381,9 @@ export class SpeechOutput {
       try{
         await this.synthesize(item,gen)
         if(gen!==this.generation)return
-        if(item.task===this.task && !item.substitute){
-          this.played.add(item.text)
+        if(item.task===this.task){
+          if(!item.substitute)this.played.add(item.text)
+          this.drained=this.queue.length===0
           this.completed()
         }
         this.log('ttsDone',item.at)

@@ -73,9 +73,9 @@ export struct SkyPanel {
     this.output.echo=(active:boolean)=>this.voice?.suppressForPlayback(active)
     this.output.completed=()=>{
       if(this.feedbackKind==='reply'){
-        this.floatingReply=this.output.unread(this.feedback)
-        this.syncBar()
+        this.floatingReply=this.output.replyFinished()?'':this.output.unread(this.feedback)
       }
+      this.syncBar()
     }
     this.output.changed=()=>{
       if(!this.visible)return
@@ -148,7 +148,15 @@ export struct SkyPanel {
           this.output.accept(id,turn,item.speech)
         }
       }
-      if(item.revision===this.feedbackRevision)return
+      // Identical text can belong to another spoken request. Audio events
+      // can advance the task even when the display revision stays the same.
+      if(item.revision===this.feedbackRevision){
+        if(item.speech?.length && this.feedbackKind==='reply'){
+          this.floatingReply=this.output.unread(this.feedback)
+          this.syncBar()
+        }
+        return
+      }
       this.feedbackRevision=item.revision
       const kind=item.safety?'safety':item.reply?'reply':item.label?'label':''
       this.feedbackKind=kind
@@ -175,8 +183,17 @@ export struct SkyPanel {
     if(this.speakerNotice && !this.held && !this.recovering && this.feedbackKind!=='safety')return this.speakerNotice
     if(this.usageBanner && !this.recovering && !this.held && !this.waitingFor && this.feedbackKind!=='safety')return this.usageBanner
     if(!this.feedback || this.held || this.exporting || (this.waitingFor && this.feedbackKind!=='safety'))return ''
+    if(this.feedbackKind!=='safety' && this.output?.replyFinished())return ''
     const text=this.feedbackKind==='reply'?this.floatingReply:this.feedback.trim()
     return text?'Skydive · '+text:''
+  }
+  private barSummary(status:string):string{
+    // VoiceBar otherwise displays the last status in place of empty feedback.
+    // Keep actionable warnings, paused controls and recovery messages visible.
+    if(!this.output.replyFinished() || this.held || this.recovering || this.exporting ||
+      this.audioWarning || this.speakerNotice || this.feedbackKind==='safety' ||
+      /失败|错误|请移开|授权已|中断|未能|停滞|请松开|请检查|已打断|等待新画面|拒绝|受限/.test(status))return status
+    return ''
   }
   private summary():string{
     if(this.finishingSpeech)return '操控已结束，正在朗读 · 点停止可打断'
@@ -224,7 +241,7 @@ export struct SkyPanel {
       (this.output.prefs.local?'切换到千问（发送文字并计费）':'切换到鸿蒙离线'):''
     this.meter=this.voice?.level()??0
     if(this.barMode){
-      this.bar.update(this.summary(),recording,this.voice?.canContinue()??false,
+      this.bar.update(this.barSummary(this.summary()),recording,this.voice?.canContinue()??false,
         active && !paused,this.meter,this.connected && this.published && !!this.voice && !this.exporting && !this.recovering,this.bubble(),this.busy || this.launching,this.speaker)
     }
   }

@@ -391,13 +391,68 @@ async function main(){
   output.prefs.finalOnly=true
   await show(both,[line(first,false,3),line(second,true,3)])
   await output.whenIdle()
-  assert.equal(panel.bubble(),'Skydive · '+first)
+  assert.equal(panel.bubble(),'')
+  assert.equal(panel.feedback,both)
   const hidden='需要查看的原文 12345。'
   await show(hidden,[{...line('',true,4),original:hidden,notice:true}])
   await output.whenIdle()
-  assert.equal(panel.bubble(),'Skydive · '+hidden)
+  assert.equal(panel.bubble(),'')
+  assert.equal(panel.feedback,hidden)
+  const progress='正在打开微信',result='微信已打开'
+  const chat=progress+'\n'+result
+  const barSource=page('VoiceBar')
+  const bar=run('class Bar{'+barSource.slice(barSource.indexOf('  private present()'),barSource.indexOf('  @Builder',barSource.indexOf('  private present()')))+'}\nnew Bar()',env)
+  const rendered=[]
+  bar.owner={present:text=>rendered.push(text)}
+  const render=(status='正在听')=>{
+    bar.view={feedback:panel.bubble(),status:panel.barSummary(status),mic:true,active:true}
+    bar.present()
+    return rendered.at(-1)
+  }
+  assert.equal(await show(progress,[{...line(progress,false,5),whole:true}]),'Skydive · '+progress)
+  output.local.hold=true
+  assert.equal(await show(chat,[line(result,true,5)]),'Skydive · '+result)
+  assert.equal(render(),'Skydive · '+result)
+  await wait()
+  assert(output.playing)
+  assert.equal(render(),'Skydive · '+result)
+  unblock();await output.whenIdle()
+  assert.equal(render(),'')
+  assert.equal(render('已发送单击 · 第 1 步'),'')
+  assert.equal(panel.feedback,chat)
+  snapshot={revision:++revision,reply:'',speech:[],label:progress,safety:''}
+  await panel.readFeedback(8)
+  assert.equal(render(),'')
+  assert.equal(render('连接失败'),'连接失败')
+  await show(chat,[],'安全检查已阻止操作')
+  assert(render().includes('安全检查'))
+  await show(chat)
+  assert.equal(render(),'')
+  snapshot.speech=[{...line(progress,false,6),whole:true}]
+  await panel.readFeedback(8)
+  assert(render().includes(progress))
+  const tail='请查看。'
+  assert.equal(await show(chat+'\n'+tail,[line(result,true,6),line(tail,true,6)]),'Skydive · '+result+'\n'+tail)
+  await output.whenIdle()
+  assert.equal(render(),'')
+  output.prefs.finalOnly=false
+  output.local.hold=true
+  assert.equal(await show(chat,[{...line(progress,false,7),whole:true},line(result,true,7)]),'Skydive · '+chat)
+  await wait()
+  assert.equal(render(),'Skydive · '+chat)
+  output.local.hold=true
+  unblock();await wait()
+  assert.equal(render(),'Skydive · '+result)
+  unblock();await output.whenIdle()
+  assert.equal(render(),'')
+  console.log('PASS WeChat progress, result arrival and idle collapse in both reading modes')
+  output.close()
+  assert.equal(render(),'')
+  output.begin(8,2)
+  assert(!output.replyFinished())
+  output.begin(8,1)
   failNext=true
-  await show(third,[line(third,true,5)])
+  await show(third,[line(third,true,7)])
   await output.whenIdle()
   assert.equal(output.unread(third),third)
   output.close()
