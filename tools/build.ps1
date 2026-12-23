@@ -1,9 +1,10 @@
 param(
-  [string]$Tools='D:\Go2Do-HarmonyOS-Tools-6.1.1.280\command-line-tools',
+  [string]$Tools=$env:FRIDAY_TOOLS,
   [string]$Python='python',
   [switch]$Test
 )
 $ErrorActionPreference='Stop'
+if (-not $Tools) { throw 'Specify -Tools or set FRIDAY_TOOLS to the command-line-tools directory' }
 Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
 $previousSDK=$env:DEVECO_SDK_HOME
 $previousPath=$env:Path

@@ -1,0 +1,50 @@
+name: Build FRIDAY HAP
+
+on:
+  push:
+    tags: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
+    runs-on: windows-2022
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Preserve exact license and resource bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install HarmonyOS 6.1.1 tools (API 24)
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'hmos.zip'
+          $url = 'https://libsdl.org/harmonyos-devtools/commandline-tools-windows-x64-6.1.1.280.zip'
+          curl.exe --fail --silent --show-error --location --retry 3 --max-time 900 --output $zip $url
+          if ($LASTEXITCODE) { throw 'SDK download failed' }
+          $sha = '829554008df4f0b48a080f920175d562a4ebc4823e914b92ef45387dc7e7d628'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'SDK checksum mismatch' }
+          7z x $zip "-o$env:RUNNER_TEMP" -bd -bso0
+          if ($LASTEXITCODE) { throw 'SDK extraction failed' }
+      - name: Build and verify unsigned release
+        run: |
+          ./tools/build.ps1 -Tools (Join-Path $env:RUNNER_TEMP 'command-line-tools')
+          $version = (Get-Content AppScope/app.json5 -Raw | ConvertFrom-Json).app
+          $name = "FRIDAY-$($version.versionName)-$($version.versionCode)-unsigned.hap"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item entry/build/default/outputs/default/entry-default-unsigned.hap "dist/$name"
+          "$((Get-FileHash "dist/$name").Hash)  $name" | Set-Content dist/SHA256.txt -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: FRIDAY-unsigned-${{ github.run_number }}
+          path: |
+            dist/*.hap
+            dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 14

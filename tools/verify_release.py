@@ -29,8 +29,10 @@ def inspect(hap):
         manifest = json.loads(z.read('pack.info'))['summary']
         app = module['app']
         check(app['bundleName'] == manifest['app']['bundleName'] == IDENTITY,'bundle')
-        check(app['versionCode']==32 and app['versionName']=='1.0.0','app version')
-        check(manifest['app']['version']=={'name':'1.0.0','code':32},'pack version')
+        source = json.loads((ROOT/'AppScope/app.json5').read_text(encoding='utf-8-sig'))['app']
+        version = {'name':source['versionName'],'code':source['versionCode']}
+        check(app['versionCode']==version['code'] and app['versionName']==version['name'],'app version')
+        check(manifest['app']['version']==version,'pack version')
         check(app['debug'] is False and app['buildMode']=='release','release mode')
         check(len(manifest['modules'])==1 and manifest['modules'][0]['mainAbility']=='EntryAbility','only entry')
         check(manifest['modules'][0]['deviceType']==['2in1'],'device type')
@@ -38,7 +40,7 @@ def inspect(hap):
         check(abilities=={'WorkspaceAbility':False,'VoiceBarAbility':False,'EntryAbility':True},'ability boundary')
         permissions = {a['name'] for a in module['module']['requestPermissions']}
         check(permissions=={'ohos.permission.'+s for s in PERMISSIONS},'permission drift')
-        print('PASS main HAP', IDENTITY, '1.0.0 (32) release', app['compileSdkVersion'], sorted(permissions))
+        print('PASS main HAP', IDENTITY, version, 'release', app['compileSdkVersion'], sorted(permissions))
         libs = {n for n in z.namelist() if n.endswith('.so')}
         check(libs=={'libs/arm64-v8a/libprobe.so','libs/arm64-v8a/libc++_shared.so'},'native libraries')
         check(sha(z.read('libs/arm64-v8a/libc++_shared.so'))=='388e0df23d7bfddc2ea01b4e87f8dc359e33df1a7a44705e0a672609ee45b2f9','SDK runtime')
