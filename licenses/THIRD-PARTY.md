@@ -10,7 +10,7 @@
 | Lucide / Feather | 本机 lucide 1.8.0 与基线 26 个导出图标的图形数据逐一匹配。主界面仍使用其中的账户、后退、进入、设置、历史、关闭、麦克风、关麦、播放和停止等图标，项目调整了颜色与线宽 | [Lucide-LICENSE.txt](Lucide-LICENSE.txt)，含 Lucide 的 ISC、Feather 衍生图标的 MIT 和两份原版权声明 |
 | LLVM libc++ | ARM64 的 libc++_shared.so。来自本机构建工具 6.1.1.280 中的 OpenHarmony Native SDK 6.1.1.125，API 24，工具链 clang 15.0.4 | [LLVM-NOTICE.txt](LLVM-NOTICE.txt)，完整复制 SDK 的 native/llvm/NOTICE，含 Apache 2.0、LLVM 例外及随附历史许可。整份工具链声明保留，未将其中全部工具作为运行时依赖 |
 
-这三份英文原件也位于主应用的 `resources/rawfile/licenses/`。FRIDAY 的自有代码及图形按其原有权利归属处理。Freefall 的 MIT 仅适用于相应材料，重分发时须保留许可、版权和免责声明。[MIT 模板](https://opensource.org/license/mit)只用于核对，随包正文取自上游项目。
+这三份英文原件也位于主应用的 `resources/rawfile/licenses/`。FRIDAY 源码与 Freefall 一样采用 [MIT 许可证](../LICENSE)。重分发时须保留相应的版权和许可声明。图标与运行库适用上表所列的各自许可。[MIT 模板](https://opensource.org/license/mit)只用于核对，随包正文取自上游项目。
 
 ### Freefall 版本证据
 
